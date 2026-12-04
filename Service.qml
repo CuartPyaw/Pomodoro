@@ -33,6 +33,7 @@ Item {
   readonly property real progressFraction: Model.progress(timerState)
   readonly property int completedInCycle: timerState.completedInCycle
   readonly property string goal: timerState.goal
+  readonly property bool goalLocked: timerState.goalLocked === true
   readonly property string phaseText: Model.phaseLabel(timerState.phase)
   readonly property string statusText: Model.statusLabel(timerState)
 
@@ -41,7 +42,6 @@ Item {
   readonly property int todayMinutes: todayStats.minutes
   readonly property var todayRecords: todayStats.records
   readonly property var recentDays: Model.recentDaysSummary(history, clockNowMs, 7)
-  readonly property string barTooltip: Model.tooltipText(timerState, history, clockNowMs)
 
   // --- Panel registration for multi-monitor-safe IPC ---
 
@@ -141,7 +141,14 @@ Item {
 
   function setGoal(rawGoal) {
     var updated = Model.setGoal(timerState, rawGoal)
-    if (updated.goal === timerState.goal) return
+    if (updated.goal === timerState.goal && updated.goalLocked === timerState.goalLocked) return
+    timerState = updated
+    scheduleSave(true, false)
+  }
+
+  function confirmGoal(rawGoal) {
+    var updated = Model.confirmGoal(timerState, rawGoal)
+    if (updated.goal === timerState.goal && updated.goalLocked === timerState.goalLocked) return
     timerState = updated
     scheduleSave(true, false)
   }
@@ -306,6 +313,7 @@ Item {
     function skip(): void { service.skip() }
     function reset(): void { service.reset() }
     function setGoal(text: string): void { service.setGoal(text) }
+    function confirmGoal(text: string): void { service.confirmGoal(text) }
 
     function status(): string {
       service.refreshClock()

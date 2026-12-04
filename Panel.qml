@@ -21,12 +21,12 @@ Panel {
   readonly property real progressFraction: service ? service.progressFraction : 0
   readonly property int completedInCycle: service ? service.completedInCycle : 0
   readonly property string goal: service ? service.goal : ""
+  readonly property bool goalLocked: service ? service.goalLocked : false
   readonly property string statusText: service ? service.statusText : "准备专注"
   readonly property int todayCount: service ? service.todayCount : 0
   readonly property int todayMinutes: service ? service.todayMinutes : 0
   readonly property var todayRecords: service ? service.todayRecords : []
   readonly property var recentDays: service ? service.recentDays : []
-  readonly property string barTooltip: service ? service.barTooltip : "番茄钟"
 
   readonly property var effectiveSettings: Model.normalizeSettings(settings)
   readonly property bool isRunning: status === "running"
@@ -111,7 +111,6 @@ Panel {
     labelVisible: false
     hasVisualContent: true
     dimmed: root.isPaused
-    tooltipText: root.barTooltip
     fixedWidth: vertical
       ? -1
       : (root.showBarTime ? Math.max(Style.bar.iconSlot, barContent.implicitWidth + Style.space(12)) : Style.bar.iconSlot)
@@ -197,7 +196,7 @@ Panel {
       anchors.fill: parent
       implicitHeight: mainColumn.implicitHeight
 
-      readonly property bool textInputFocused: goalInput.activeFocus
+      readonly property bool textInputFocused: (root.isFocus && !root.goalLocked && goalInput.activeFocus)
         || customSoundInput.activeFocus
         || focusMinutesField.field.activeFocus
         || shortBreakField.field.activeFocus
@@ -224,7 +223,11 @@ Panel {
       }
 
       function commitGoal() {
-        if (root.service) root.service.setGoal(goalInput.text)
+        if (root.isFocus && !root.goalLocked && root.service) root.service.setGoal(goalInput.text)
+      }
+
+      function confirmGoal() {
+        if (root.isFocus && !root.goalLocked && root.service) root.service.confirmGoal(goalInput.text)
       }
 
       Connections {
@@ -232,6 +235,18 @@ Panel {
         function onGoalChanged() {
           if (!goalInput.activeFocus && goalInput.text !== root.goal) {
             goalInput.text = root.goal
+          }
+        }
+        function onGoalLockedChanged() {
+          if (root.goalLocked && goalInput.activeFocus) {
+            keyCatcher.forceActiveFocus()
+          } else if (!root.goalLocked && goalInput.text !== root.goal) {
+            goalInput.text = root.goal
+          }
+        }
+        function onIsFocusChanged() {
+          if (!root.isFocus && goalInput.activeFocus) {
+            keyCatcher.forceActiveFocus()
           }
         }
       }
@@ -261,8 +276,10 @@ Panel {
               verticalPadding: Style.space(4)
               selected: root.phase === "focus" && !root.settingsOpen
               onClicked: {
+                keyCatcher.forceActiveFocus()
                 root.settingsOpen = false
                 if (root.service && root.phase !== "focus") root.service.selectPhase("focus")
+                goalInput.text = root.goal
               }
             }
 
@@ -275,8 +292,10 @@ Panel {
               verticalPadding: Style.space(4)
               selected: root.phase === "short_break" && !root.settingsOpen
               onClicked: {
+                keyCatcher.forceActiveFocus()
                 root.settingsOpen = false
                 if (root.service && root.phase !== "short_break") root.service.selectPhase("short_break")
+                goalInput.text = root.goal
               }
             }
 
@@ -289,8 +308,10 @@ Panel {
               verticalPadding: Style.space(4)
               selected: root.phase === "long_break" && !root.settingsOpen
               onClicked: {
+                keyCatcher.forceActiveFocus()
                 root.settingsOpen = false
                 if (root.service && root.phase !== "long_break") root.service.selectPhase("long_break")
+                goalInput.text = root.goal
               }
             }
           }
@@ -339,14 +360,19 @@ Panel {
           width: parent.width
           spacing: Style.space(10)
 
-          // --- Optional 1-Line Focus Goal ---
+          // --- Optional 1-Line Focus Goal (Editable Input -> Locked Pill on Enter; Focus Only) ---
           Item {
+            id: goalArea
+            visible: root.isFocus
             width: parent.width
-            height: goalInput.implicitHeight
+            height: Math.max(goalInput.implicitHeight, goalCapsule.implicitHeight)
 
             TextField {
               id: goalInput
+              visible: !root.goalLocked
+              enabled: root.isFocus && !root.goalLocked
               width: parent.width
+              anchors.verticalCenter: parent.verticalCenter
               foreground: root.panelForeground
               accent: Commons.Color.accent
               font.family: root.uiFont
@@ -358,7 +384,7 @@ Panel {
               Component.onCompleted: text = root.goal
               onEditingFinished: keyCatcher.commitGoal()
               onAccepted: {
-                keyCatcher.commitGoal()
+                keyCatcher.confirmGoal()
                 keyCatcher.forceActiveFocus()
                 if (root.isIdle && root.service) root.service.start()
               }
@@ -370,7 +396,7 @@ Panel {
 
             Button {
               id: clearGoalBtn
-              visible: goalInput.text !== ""
+              visible: !root.goalLocked && goalInput.text !== ""
               anchors.right: parent.right
               anchors.rightMargin: Style.space(3)
               anchors.verticalCenter: parent.verticalCenter
@@ -385,6 +411,63 @@ Panel {
                 goalInput.text = ""
                 if (root.service) root.service.setGoal("")
                 keyCatcher.forceActiveFocus()
+              }
+            }
+
+            TextMetrics {
+              id: goalCapsuleMetrics
+              font.family: root.uiFont
+              font.pixelSize: Style.font.body
+              font.weight: Font.Medium
+              text: root.goal
+            }
+
+            Rectangle {
+              id: goalCapsule
+              visible: root.goalLocked
+              anchors.horizontalCenter: parent.horizontalCenter
+              anchors.verticalCenter: parent.verticalCenter
+              readonly property real horizontalPad: Style.space(12)
+              readonly property real verticalPad: Style.space(5)
+              readonly property real dotSize: Style.space(6)
+              readonly property real contentSpacing: Style.space(7)
+              readonly property real measuredTextWidth: Math.ceil(Math.max(goalCapsuleMetrics.advanceWidth, goalCapsuleMetrics.boundingRect.width)) + Style.space(2)
+              implicitWidth: Math.min(parent.width, measuredTextWidth + dotSize + contentSpacing + horizontalPad * 2)
+              implicitHeight: Math.max(Style.space(28), Math.ceil(goalCapsuleText.implicitHeight) + verticalPad * 2)
+              width: implicitWidth
+              height: implicitHeight
+              radius: height / 2
+              antialiasing: true
+              color: Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.14)
+              border.width: 1
+              border.color: Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.42)
+
+              Rectangle {
+                id: goalCapsuleDot
+                width: goalCapsule.dotSize
+                height: goalCapsule.dotSize
+                radius: width / 2
+                color: Commons.Color.accent
+                anchors.left: parent.left
+                anchors.leftMargin: goalCapsule.horizontalPad
+                anchors.verticalCenter: parent.verticalCenter
+              }
+
+              Text {
+                id: goalCapsuleText
+                textFormat: Text.PlainText
+                text: root.goal
+                elide: Text.ElideRight
+                color: root.panelForeground
+                font.family: root.uiFont
+                font.pixelSize: Style.font.body
+                font.weight: Font.Medium
+                renderType: Text.NativeRendering
+                anchors.left: goalCapsuleDot.right
+                anchors.leftMargin: goalCapsule.contentSpacing
+                anchors.right: parent.right
+                anchors.rightMargin: goalCapsule.horizontalPad
+                anchors.verticalCenter: parent.verticalCenter
               }
             }
           }
@@ -536,7 +619,11 @@ Panel {
               horizontalPadding: Style.space(10)
               verticalPadding: Style.space(7)
               bordered: true
-              onClicked: if (root.service) root.service.skip()
+              onClicked: {
+                keyCatcher.forceActiveFocus()
+                if (root.service) root.service.skip()
+                goalInput.text = root.goal
+              }
             }
 
             Button {
@@ -549,7 +636,11 @@ Panel {
               horizontalPadding: Style.space(9)
               verticalPadding: Style.space(7)
               bordered: true
-              onClicked: if (root.service) root.service.reset()
+              onClicked: {
+                keyCatcher.forceActiveFocus()
+                if (root.service) root.service.reset()
+                goalInput.text = root.goal
+              }
             }
           }
 

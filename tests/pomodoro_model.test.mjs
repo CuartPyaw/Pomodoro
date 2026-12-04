@@ -23,6 +23,7 @@ test("initial state starts idle in focus phase with default 25 minutes", () => {
   assert.equal(state.endAtMs, null)
   assert.equal(state.completedInCycle, 0)
   assert.equal(state.goal, "")
+  assert.equal(state.goalLocked, false)
   assert.equal(Model.formatTime(state.remainingMs), "25:00")
   assert.equal(Model.progress(state), 0)
 })
@@ -62,7 +63,7 @@ test("start, tick, pause, resume, and reset follow wall-clock timestamps", () =>
   assert.equal(resetState.endAtMs, null)
 })
 
-test("completing a focus session records history, preserves goal, and waits in manual confirm mode", () => {
+test("completing a focus session records history, clears and unlocks goal, and waits in manual confirm mode", () => {
   const settings = Model.normalizeSettings({
     focusMinutes: 25,
     shortBreakMinutes: 5,
@@ -72,8 +73,9 @@ test("completing a focus session records history, preserves goal, and waits in m
   const t0 = localMs(2026, 12, 4, 14, 0, 0)
 
   let state = Model.createInitialState(settings)
-  state = Model.setGoal(state, "  写番茄钟状态机\n第二行 ")
+  state = Model.confirmGoal(state, "  写番茄钟状态机\n第二行 ")
   assert.equal(state.goal, "写番茄钟状态机 第二行")
+  assert.equal(state.goalLocked, true)
 
   state = Model.start(state, settings, t0)
   const done = Model.tick(state, Model.createInitialHistory(), settings, t0 + 25 * MIN)
@@ -87,13 +89,72 @@ test("completing a focus session records history, preserves goal, and waits in m
   assert.equal(done.state.status, "idle")
   assert.equal(done.state.remainingMs, 5 * MIN)
   assert.equal(done.state.completedInCycle, 1)
-  assert.equal(done.state.goal, "写番茄钟状态机 第二行")
+  assert.equal(done.state.goal, "")
+  assert.equal(done.state.goalLocked, false)
 
   const today = Model.todaySummary(done.history, t0 + 25 * MIN)
   assert.equal(today.count, 1)
   assert.equal(today.minutes, 25)
   assert.equal(today.records[0].goal, "写番茄钟状态机 第二行")
   assert.match(done.event.notificationTitle, /今日第 1 个番茄/)
+  assert.match(done.event.notificationBody, /写番茄钟状态机 第二行/)
+})
+
+test("confirmGoal locks non-empty goal immutably until focus ends, is skipped, or is reset", () => {
+  const settings = Model.normalizeSettings({ focusMinutes: 25 })
+  const t0 = localMs(2026, 12, 4, 15, 0, 0)
+
+  // Blank confirmation does not lock
+  let state = Model.createInitialState(settings)
+  state = Model.confirmGoal(state, "   \n\t ")
+  assert.equal(state.goal, "")
+  assert.equal(state.goalLocked, false)
+
+  // Confirming non-empty goal locks it and blocks further edits
+  state = Model.confirmGoal(state, "  刷视频  ")
+  assert.equal(state.goal, "刷视频")
+  assert.equal(state.goalLocked, true)
+
+  const afterSet = Model.setGoal(state, "改成别的")
+  assert.equal(afterSet.goal, "刷视频")
+  assert.equal(afterSet.goalLocked, true)
+
+  const afterClear = Model.setGoal(state, "")
+  assert.equal(afterClear.goal, "刷视频")
+  assert.equal(afterClear.goalLocked, true)
+
+  const afterReconfirm = Model.confirmGoal(state, "再次修改")
+  assert.equal(afterReconfirm.goal, "刷视频")
+  assert.equal(afterReconfirm.goalLocked, true)
+
+  // Persists across serialize / deserialize and appears in statusSnapshot
+  const running = Model.start(state, settings, t0)
+  const restored = Model.deserializeState(Model.serializeState(running), settings, t0 + 5 * MIN)
+  assert.equal(restored.goal, "刷视频")
+  assert.equal(restored.goalLocked, true)
+  assert.equal(Model.statusSnapshot(restored, Model.createInitialHistory(), settings, t0 + 5 * MIN).goalLocked, true)
+
+  // Corrupted empty goal with goalLocked=true deserializes unlocked
+  const malformed = Model.deserializeState(JSON.stringify({ phase: "focus", status: "idle", goal: "", goalLocked: true }), settings, t0)
+  assert.equal(malformed.goal, "")
+  assert.equal(malformed.goalLocked, false)
+
+  // Reset clears and unlocks
+  const afterReset = Model.reset(running, settings)
+  assert.equal(afterReset.goal, "")
+  assert.equal(afterReset.goalLocked, false)
+
+  // Skip during focus clears and unlocks
+  const afterSkip = Model.skip(running, settings)
+  assert.equal(afterSkip.phase, "short_break")
+  assert.equal(afterSkip.goal, "")
+  assert.equal(afterSkip.goalLocked, false)
+
+  // Switching away from focus clears and unlocks
+  const afterSwitch = Model.selectPhase(running, "short_break", settings)
+  assert.equal(afterSwitch.phase, "short_break")
+  assert.equal(afterSwitch.goal, "")
+  assert.equal(afterSwitch.goalLocked, false)
 })
 
 test("4th completed focus triggers long break, and finishing long break resets cycle counter", () => {
@@ -261,17 +322,11 @@ test("history enforces natural midnight boundary, 7-day summary, and 30-day rete
   assert.equal(recent7[1].count, 1)
 })
 
-test("markup-shaped goal text is neutralized for shared tooltip and notification sinks", () => {
+test("markup-shaped goal text is neutralized for notification sinks", () => {
   const settings = Model.normalizeSettings({ focusMinutes: 25 })
   const t0 = localMs(2026, 12, 4, 12, 0)
   let state = Model.createInitialState(settings)
   state = Model.setGoal(state, '<img src="https://example.invalid/x"> 专注 & 测试')
-  const tip = Model.tooltipText(state, Model.createInitialHistory(), t0)
-
-  assert.ok(!tip.includes("<img"))
-  assert.ok(tip.includes("&lt;img"))
-  assert.ok(tip.includes("&amp;"))
-
   state = Model.start(state, settings, t0)
   const done = Model.tick(state, Model.createInitialHistory(), settings, t0 + 25 * MIN)
   assert.ok(!done.event.notificationBody.includes("<img"))

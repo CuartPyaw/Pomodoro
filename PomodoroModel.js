@@ -85,7 +85,8 @@ function createInitialState(settings) {
     remainingMs: dur,
     endAtMs: null,
     completedInCycle: 0,
-    goal: ""
+    goal: "",
+    goalLocked: false
   }
 }
 
@@ -141,6 +142,7 @@ function statusLabel(state) {
 }
 
 function cloneState(state) {
+  var goal = state.goal || ""
   return {
     phase: state.phase,
     status: state.status,
@@ -148,7 +150,8 @@ function cloneState(state) {
     remainingMs: state.remainingMs,
     endAtMs: state.endAtMs,
     completedInCycle: state.completedInCycle,
-    goal: state.goal
+    goal: goal,
+    goalLocked: state.goalLocked === true && goal !== ""
   }
 }
 
@@ -245,6 +248,8 @@ function reset(state, settings) {
   next.durationMs = dur
   next.remainingMs = dur
   next.endAtMs = null
+  next.goal = ""
+  next.goalLocked = false
   return next
 }
 
@@ -252,8 +257,10 @@ function skip(state, settings) {
   var s = normalizeSettings(settings)
   var next = cloneState(state || createInitialState(s))
   if (next.phase === "focus") {
-    // Skipping focus never counts as a completed pomodoro.
+    // Skipping focus never counts as a completed pomodoro, and clears the current focus goal.
     next.phase = "short_break"
+    next.goal = ""
+    next.goalLocked = false
   } else if (next.phase === "long_break") {
     next.completedInCycle = 0
     next.phase = "focus"
@@ -272,6 +279,10 @@ function selectPhase(state, phase, settings) {
   if (!validPhase(phase)) return cloneState(state)
   var s = normalizeSettings(settings)
   var next = cloneState(state || createInitialState(s))
+  if (next.phase === "focus" && phase !== "focus") {
+    next.goal = ""
+    next.goalLocked = false
+  }
   if (next.phase === "long_break" && phase === "focus" && next.completedInCycle >= s.roundsBeforeLongBreak) {
     next.completedInCycle = 0
   }
@@ -286,7 +297,17 @@ function selectPhase(state, phase, settings) {
 
 function setGoal(state, rawGoal) {
   var next = cloneState(state)
+  if (next.goalLocked) return next
   next.goal = sanitizeGoal(rawGoal)
+  return next
+}
+
+function confirmGoal(state, rawGoal) {
+  var next = cloneState(state)
+  if (next.goalLocked) return next
+  var clean = sanitizeGoal(rawGoal)
+  next.goal = clean
+  next.goalLocked = clean.length > 0
   return next
 }
 
@@ -400,6 +421,8 @@ function tick(state, history, settings, nowMs) {
       ? (autoStart ? "已自动开始长休（" + s.longBreakMinutes + " 分钟）" : "准备进入长休（" + s.longBreakMinutes + " 分钟）")
       : (autoStart ? "已自动开始短休（" + s.shortBreakMinutes + " 分钟）" : "准备进入短休（" + s.shortBreakMinutes + " 分钟）")
     body = current.goal ? "目标：" + escapeMarkup(current.goal) + "\n" + nextHint : nextHint
+    current.goal = ""
+    current.goalLocked = false
   } else {
     if (completedPhase === "long_break") {
       current.completedInCycle = 0
@@ -440,6 +463,7 @@ function tick(state, history, settings, nowMs) {
 }
 
 function serializeState(state) {
+  var goal = sanitizeGoal(state.goal)
   return JSON.stringify({
     version: 1,
     phase: state.phase,
@@ -448,7 +472,8 @@ function serializeState(state) {
     remainingMs: state.remainingMs,
     endAtMs: state.endAtMs,
     completedInCycle: state.completedInCycle,
-    goal: sanitizeGoal(state.goal)
+    goal: goal,
+    goalLocked: state.goalLocked === true && goal !== ""
   })
 }
 
@@ -473,6 +498,7 @@ function deserializeState(rawJson, settings, nowMs) {
   var durationMs = clampInt(parsed.durationMs, MIN_MS, 180 * MIN_MS, defaultDur)
   var completedInCycle = clampInt(parsed.completedInCycle, 0, s.roundsBeforeLongBreak, 0)
   var goal = sanitizeGoal(parsed.goal)
+  var goalLocked = parsed.goalLocked === true && goal !== ""
   var now = typeof nowMs === "number" && isFinite(nowMs) ? nowMs : Date.now()
 
   if (status === "running") {
@@ -485,7 +511,8 @@ function deserializeState(rawJson, settings, nowMs) {
         remainingMs: defaultDur,
         endAtMs: null,
         completedInCycle: completedInCycle,
-        goal: goal
+        goal: goal,
+        goalLocked: goalLocked
       }
     }
     return {
@@ -495,7 +522,8 @@ function deserializeState(rawJson, settings, nowMs) {
       remainingMs: Math.max(0, endAtMs - now),
       endAtMs: endAtMs,
       completedInCycle: completedInCycle,
-      goal: goal
+      goal: goal,
+      goalLocked: goalLocked
     }
   }
 
@@ -508,7 +536,8 @@ function deserializeState(rawJson, settings, nowMs) {
       remainingMs: remainingMs,
       endAtMs: null,
       completedInCycle: completedInCycle,
-      goal: goal
+      goal: goal,
+      goalLocked: goalLocked
     }
   }
 
@@ -519,7 +548,8 @@ function deserializeState(rawJson, settings, nowMs) {
     remainingMs: defaultDur,
     endAtMs: null,
     completedInCycle: completedInCycle,
-    goal: goal
+    goal: goal,
+    goalLocked: goalLocked
   }
 }
 
@@ -548,21 +578,6 @@ function deserializeHistory(rawJson, nowMs) {
   }
 }
 
-function tooltipText(state, history, nowMs) {
-  var st = state || createInitialState(DEFAULT_SETTINGS)
-  var today = todaySummary(history, nowMs)
-  var header = "番茄钟 · " + statusLabel(st)
-  if (st.status !== "idle") {
-    header += " (" + formatTime(st.remainingMs) + ")"
-  }
-  var lines = [header]
-  if (st.goal) {
-    lines.push("目标：" + escapeMarkup(st.goal))
-  }
-  lines.push("今日已完成 " + today.count + " 个番茄 · " + today.minutes + " 分钟")
-  return lines.join("\n")
-}
-
 function soundCommandArgs(settings) {
   var s = normalizeSettings(settings)
   if (!s.soundEnabled) return null
@@ -582,6 +597,7 @@ function statusSnapshot(state, history, settings, nowMs) {
     remainingSeconds: Math.ceil(Math.max(0, st.remainingMs) / 1000),
     formattedTime: formatTime(st.remainingMs),
     goal: st.goal,
+    goalLocked: st.goalLocked === true,
     completedInCycle: st.completedInCycle,
     roundsBeforeLongBreak: s.roundsBeforeLongBreak,
     todayCount: today.count,
@@ -615,6 +631,7 @@ if (typeof module !== "undefined") {
     skip: skip,
     selectPhase: selectPhase,
     setGoal: setGoal,
+    confirmGoal: confirmGoal,
     applySettings: applySettings,
     todaySummary: todaySummary,
     recentDaysSummary: recentDaysSummary,
@@ -623,7 +640,6 @@ if (typeof module !== "undefined") {
     deserializeState: deserializeState,
     serializeHistory: serializeHistory,
     deserializeHistory: deserializeHistory,
-    tooltipText: tooltipText,
     soundCommandArgs: soundCommandArgs,
     statusSnapshot: statusSnapshot
   }
