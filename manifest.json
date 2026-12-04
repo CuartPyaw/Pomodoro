@@ -1,0 +1,90 @@
+{
+  "schemaVersion": 1,
+  "id": "ziqi.pomodoro",
+  "name": "番茄钟",
+  "version": "1.0.0",
+  "author": "ziqi",
+  "description": "面向中文 Omarchy 用户的轻量番茄钟插件，原生适配主题配色、圆角与键盘流。",
+  "kinds": [
+    "service",
+    "bar-widget"
+  ],
+  "keepLoaded": true,
+  "entryPoints": {
+    "service": "Service.qml",
+    "barWidget": "Panel.qml"
+  },
+  "barWidget": {
+    "displayName": "番茄钟",
+    "description": "顶栏番茄钟倒计时与轻量专注工作台",
+    "category": "Time",
+    "aliases": [
+      "pomodoro",
+      "timer",
+      "focus",
+      "番茄钟"
+    ],
+    "allowMultiple": false,
+    "defaultSection": "centerEnd",
+    "defaults": {
+      "focusMinutes": 25,
+      "shortBreakMinutes": 5,
+      "longBreakMinutes": 15,
+      "roundsBeforeLongBreak": 4,
+      "autoStartBreak": false,
+      "autoStartFocus": false,
+      "soundEnabled": true,
+      "customSoundPath": ""
+    },
+    "schema": [
+      {
+        "key": "focusMinutes",
+        "type": "number",
+        "label": "专注时长（分钟）",
+        "defaultValue": 25
+      },
+      {
+        "key": "shortBreakMinutes",
+        "type": "number",
+        "label": "短休时长（分钟）",
+        "defaultValue": 5
+      },
+      {
+        "key": "longBreakMinutes",
+        "type": "number",
+        "label": "长休时长（分钟）",
+        "defaultValue": 15
+      },
+      {
+        "key": "roundsBeforeLongBreak",
+        "type": "number",
+        "label": "每几轮专注触发长休",
+        "defaultValue": 4
+      },
+      {
+        "key": "autoStartBreak",
+        "type": "boolean",
+        "label": "专注结束后自动开始休息",
+        "defaultValue": false
+      },
+      {
+        "key": "autoStartFocus",
+        "type": "boolean",
+        "label": "休息结束后自动开始专注",
+        "defaultValue": false
+      },
+      {
+        "key": "soundEnabled",
+        "type": "boolean",
+        "label": "到点播放提示音",
+        "defaultValue": true
+      },
+      {
+        "key": "customSoundPath",
+        "type": "string",
+        "label": "自定义提示音文件路径（留空使用系统默认）",
+        "defaultValue": ""
+      }
+    ]
+  }
+}

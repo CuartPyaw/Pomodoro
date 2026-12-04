@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+PLUGIN_ID="ziqi.pomodoro"
+TARGET_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/omarchy/plugins/$PLUGIN_ID"
+RUNTIME_FILES=(
+  "manifest.json"
+  "PomodoroModel.js"
+  "Service.qml"
+  "Panel.qml"
+)
+
+echo "[1/4] 校验仓库插件清单..."
+omarchy plugin validate "$ROOT_DIR"
+
+echo "[2/4] 同步插件文件至 $TARGET_DIR（无软链接拷贝）..."
+mkdir -p "$TARGET_DIR"
+# Remove stale runtime or unexpected symlinks inside target dir
+find "$TARGET_DIR" -maxdepth 1 -type l -delete
+
+for file in "${RUNTIME_FILES[@]}"; do
+  cp -f -- "$ROOT_DIR/$file" "$TARGET_DIR/$file"
+done
+
+echo "[3/4] 校验已安装插件目录..."
+omarchy plugin validate "$TARGET_DIR"
+
+echo "[4/4] 刷新 Omarchy Shell 并启用 $PLUGIN_ID..."
+WAS_ENABLED=0
+if omarchy plugin list --json 2>/dev/null | jq -e --arg id "$PLUGIN_ID" 'any(.[]; .id == $id and .enabled == true)' >/dev/null 2>&1; then
+  WAS_ENABLED=1
+fi
+
+omarchy-shell shell rescanPlugins >/dev/null 2>&1 || true
+
+# rescanPlugins scans asynchronously; wait briefly until the registry sees the new plugin.
+for _ in $(seq 1 20); do
+  if omarchy plugin list --json 2>/dev/null | jq -e --arg id "$PLUGIN_ID" 'any(.[]; .id == $id)' >/dev/null 2>&1; then
+    break
+  fi
+  sleep 0.2
+done
+
+omarchy plugin enable "$PLUGIN_ID"
+
+# Quickshell caches compiled QML for already-loaded bar widgets across in-place file copies;
+# restart omarchy-shell on upgrades so Panel.qml / Service.qml edits take effect immediately.
+if [[ $WAS_ENABLED -eq 1 && "${1:-}" != "--no-restart" ]]; then
+  echo "检测到已启用插件更新，正在重启 omarchy-shell 以加载最新 QML..."
+  omarchy restart shell >/dev/null 2>&1 || true
+fi
+
+echo "完成：$PLUGIN_ID 已安装并启用（默认停靠在顶栏 centerEnd 时钟旁）。"

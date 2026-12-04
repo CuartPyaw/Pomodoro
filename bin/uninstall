@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+PLUGIN_ID="ziqi.pomodoro"
+TARGET_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/omarchy/plugins/$PLUGIN_ID"
+STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/omarchy/pomodoro"
+
+omarchy plugin disable "$PLUGIN_ID" >/dev/null 2>&1 || true
+
+if [[ -d "$TARGET_DIR" ]]; then
+  rm -rf -- "$TARGET_DIR"
+  echo "已移除插件目录：$TARGET_DIR"
+fi
+
+if [[ "${1:-}" == "--purge-state" && -d "$STATE_DIR" ]]; then
+  rm -rf -- "$STATE_DIR"
+  echo "已清空历史记录与状态目录：$STATE_DIR"
+else
+  echo "提示：专注历史记录保留在 $STATE_DIR（如需一并清理，请运行 bin/uninstall --purge-state）。"
+fi
+
+omarchy-shell shell rescanPlugins >/dev/null 2>&1 || true

@@ -1,0 +1,295 @@
+import test from "node:test"
+import assert from "node:assert/strict"
+import { createRequire } from "node:module"
+
+const require = createRequire(import.meta.url)
+const Model = require("../PomodoroModel.js")
+
+const MIN = 60 * 1000
+const DAY = 24 * 60 * MIN
+
+function localMs(year, month, day, hour = 9, minute = 0, second = 0) {
+  return new Date(year, month - 1, day, hour, minute, second, 0).getTime()
+}
+
+test("initial state starts idle in focus phase with default 25 minutes", () => {
+  const settings = Model.normalizeSettings({})
+  const state = Model.createInitialState(settings)
+
+  assert.equal(state.phase, "focus")
+  assert.equal(state.status, "idle")
+  assert.equal(state.durationMs, 25 * MIN)
+  assert.equal(state.remainingMs, 25 * MIN)
+  assert.equal(state.endAtMs, null)
+  assert.equal(state.completedInCycle, 0)
+  assert.equal(state.goal, "")
+  assert.equal(Model.formatTime(state.remainingMs), "25:00")
+  assert.equal(Model.progress(state), 0)
+})
+
+test("start, tick, pause, resume, and reset follow wall-clock timestamps", () => {
+  const settings = Model.normalizeSettings({ focusMinutes: 25 })
+  const history = Model.createInitialHistory()
+  const t0 = localMs(2026, 12, 4, 10, 0, 0)
+
+  let state = Model.createInitialState(settings)
+  state = Model.start(state, settings, t0)
+  assert.equal(state.status, "running")
+  assert.equal(state.endAtMs, t0 + 25 * MIN)
+
+  // Tick 10 seconds later
+  const ticked = Model.tick(state, history, settings, t0 + 10_000)
+  assert.equal(ticked.event, null)
+  assert.equal(ticked.state.remainingMs, 25 * MIN - 10_000)
+  assert.equal(Model.formatTime(ticked.state.remainingMs), "24:50")
+
+  // Pause 1 minute later
+  const paused = Model.pause(ticked.state, t0 + 60_000)
+  assert.equal(paused.status, "paused")
+  assert.equal(paused.endAtMs, null)
+  assert.equal(paused.remainingMs, 24 * MIN)
+
+  // Resume 5 minutes later — wall clock advances without losing paused remaining time
+  const resumed = Model.start(paused, settings, t0 + 6 * MIN)
+  assert.equal(resumed.status, "running")
+  assert.equal(resumed.endAtMs, t0 + 30 * MIN)
+
+  // Reset returns to idle with full duration of current phase
+  const resetState = Model.reset(resumed, settings)
+  assert.equal(resetState.status, "idle")
+  assert.equal(resetState.phase, "focus")
+  assert.equal(resetState.remainingMs, 25 * MIN)
+  assert.equal(resetState.endAtMs, null)
+})
+
+test("completing a focus session records history, preserves goal, and waits in manual confirm mode", () => {
+  const settings = Model.normalizeSettings({
+    focusMinutes: 25,
+    shortBreakMinutes: 5,
+    roundsBeforeLongBreak: 4,
+    autoStartBreak: false
+  })
+  const t0 = localMs(2026, 12, 4, 14, 0, 0)
+
+  let state = Model.createInitialState(settings)
+  state = Model.setGoal(state, "  写番茄钟状态机\n第二行 ")
+  assert.equal(state.goal, "写番茄钟状态机 第二行")
+
+  state = Model.start(state, settings, t0)
+  const done = Model.tick(state, Model.createInitialHistory(), settings, t0 + 25 * MIN)
+
+  assert.equal(done.event.type, "completed")
+  assert.equal(done.event.completedPhase, "focus")
+  assert.equal(done.event.nextPhase, "short_break")
+  assert.equal(done.event.autoStarted, false)
+
+  assert.equal(done.state.phase, "short_break")
+  assert.equal(done.state.status, "idle")
+  assert.equal(done.state.remainingMs, 5 * MIN)
+  assert.equal(done.state.completedInCycle, 1)
+  assert.equal(done.state.goal, "写番茄钟状态机 第二行")
+
+  const today = Model.todaySummary(done.history, t0 + 25 * MIN)
+  assert.equal(today.count, 1)
+  assert.equal(today.minutes, 25)
+  assert.equal(today.records[0].goal, "写番茄钟状态机 第二行")
+  assert.match(done.event.notificationTitle, /今日第 1 个番茄/)
+})
+
+test("4th completed focus triggers long break, and finishing long break resets cycle counter", () => {
+  const settings = Model.normalizeSettings({
+    focusMinutes: 25,
+    shortBreakMinutes: 5,
+    longBreakMinutes: 15,
+    roundsBeforeLongBreak: 4
+  })
+  let state = Model.createInitialState(settings)
+  let history = Model.createInitialHistory()
+  let now = localMs(2026, 12, 4, 9, 0, 0)
+
+  for (let i = 1; i <= 3; i++) {
+    state = Model.start(state, settings, now)
+    now += 25 * MIN
+    const focusDone = Model.tick(state, history, settings, now)
+    state = focusDone.state
+    history = focusDone.history
+    assert.equal(state.phase, "short_break")
+    assert.equal(state.completedInCycle, i)
+
+    state = Model.start(state, settings, now)
+    now += 5 * MIN
+    const breakDone = Model.tick(state, history, settings, now)
+    state = breakDone.state
+    history = breakDone.history
+    assert.equal(state.phase, "focus")
+  }
+
+  // 4th focus round -> long_break
+  state = Model.start(state, settings, now)
+  now += 25 * MIN
+  const fourthDone = Model.tick(state, history, settings, now)
+  assert.equal(fourthDone.state.phase, "long_break")
+  assert.equal(fourthDone.state.durationMs, 15 * MIN)
+  assert.equal(fourthDone.state.completedInCycle, 4)
+
+  // Finishing long_break -> focus with cycle reset to 0
+  let afterLong = Model.start(fourthDone.state, settings, now)
+  now += 15 * MIN
+  const longDone = Model.tick(afterLong, fourthDone.history, settings, now)
+  assert.equal(longDone.state.phase, "focus")
+  assert.equal(longDone.state.completedInCycle, 0)
+  assert.equal(Model.todaySummary(longDone.history, now).count, 4)
+  assert.equal(Model.todaySummary(longDone.history, now).minutes, 100)
+})
+
+test("autoStartBreak and autoStartFocus independently auto-start the next phase without fabricating missed rounds", () => {
+  const settings = Model.normalizeSettings({
+    focusMinutes: 25,
+    shortBreakMinutes: 5,
+    autoStartBreak: true,
+    autoStartFocus: true
+  })
+  const t0 = localMs(2026, 12, 4, 10, 0, 0)
+
+  let state = Model.start(Model.createInitialState(settings), settings, t0)
+  // Simulate laptop sleep for 2 hours past endAtMs
+  const wakeAt = t0 + 120 * MIN
+  const done = Model.tick(state, Model.createInitialHistory(), settings, wakeAt)
+
+  assert.equal(done.state.phase, "short_break")
+  assert.equal(done.state.status, "running")
+  // Auto-started from wake time cleanly — only 1 completion recorded, not fabricated rounds
+  assert.equal(done.state.endAtMs, wakeAt + 5 * MIN)
+  assert.equal(done.history.records.length, 1)
+
+  // Completing short break auto-starts focus
+  const focusStart = Model.tick(done.state, done.history, settings, wakeAt + 5 * MIN)
+  assert.equal(focusStart.state.phase, "focus")
+  assert.equal(focusStart.state.status, "running")
+  assert.equal(focusStart.state.endAtMs, wakeAt + 30 * MIN)
+})
+
+test("skipping focus does NOT count as a completed pomodoro", () => {
+  const settings = Model.normalizeSettings({})
+  const t0 = localMs(2026, 12, 4, 11, 0, 0)
+
+  let state = Model.start(Model.createInitialState(settings), settings, t0)
+  const skipped = Model.skip(state, settings)
+
+  assert.equal(skipped.phase, "short_break")
+  assert.equal(skipped.status, "idle")
+  assert.equal(skipped.completedInCycle, 0)
+
+  // Skipping break returns to focus in idle
+  const backToFocus = Model.skip(skipped, settings)
+  assert.equal(backToFocus.phase, "focus")
+  assert.equal(backToFocus.status, "idle")
+})
+
+test("changing duration affects idle immediately, but leaves running or paused sessions untouched", () => {
+  const s25 = Model.normalizeSettings({ focusMinutes: 25 })
+  const s45 = Model.normalizeSettings({ focusMinutes: 45 })
+  const t0 = localMs(2026, 12, 4, 15, 0, 0)
+
+  // Idle updates immediately
+  const idle = Model.createInitialState(s25)
+  const idleUpdated = Model.applySettings(idle, s45)
+  assert.equal(idleUpdated.durationMs, 45 * MIN)
+  assert.equal(idleUpdated.remainingMs, 45 * MIN)
+
+  // Running stays at original 25m
+  const running = Model.start(idle, s25, t0)
+  const runningUpdated = Model.applySettings(running, s45)
+  assert.equal(runningUpdated.durationMs, 25 * MIN)
+  assert.equal(runningUpdated.endAtMs, t0 + 25 * MIN)
+
+  // Paused stays at remaining time
+  const paused = Model.pause(running, t0 + 5 * MIN)
+  const pausedUpdated = Model.applySettings(paused, s45)
+  assert.equal(pausedUpdated.durationMs, 25 * MIN)
+  assert.equal(pausedUpdated.remainingMs, 20 * MIN)
+})
+
+test("state serialization preserves running timer across shell reload", () => {
+  const settings = Model.normalizeSettings({ focusMinutes: 25 })
+  const t0 = localMs(2026, 12, 4, 16, 0, 0)
+
+  let state = Model.setGoal(Model.createInitialState(settings), "重构面板")
+  state = Model.start(state, settings, t0)
+
+  const raw = Model.serializeState(state)
+  const restored = Model.deserializeState(raw, settings, t0 + 10 * MIN)
+
+  assert.equal(restored.status, "running")
+  assert.equal(restored.endAtMs, t0 + 25 * MIN)
+  assert.equal(restored.remainingMs, 15 * MIN)
+  assert.equal(restored.goal, "重构面板")
+})
+
+test("history enforces natural midnight boundary, 7-day summary, and 30-day retention", () => {
+  const now = localMs(2026, 12, 4, 20, 0, 0)
+  const rawHistory = JSON.stringify({
+    version: 1,
+    records: [
+      // 35 days ago -> should be pruned
+      { id: "old", dateKey: Model.dateKeyFor(now - 35 * DAY), completedAtMs: now - 35 * DAY, minutes: 25, goal: "旧记录" },
+      // Yesterday 23:50
+      { id: "yest", dateKey: Model.dateKeyFor(now - DAY), completedAtMs: localMs(2026, 12, 3, 23, 50), minutes: 25, goal: "昨晚" },
+      // Today 00:05
+      { id: "t1", dateKey: Model.dateKeyFor(now), completedAtMs: localMs(2026, 12, 4, 0, 5), minutes: 25, goal: "凌晨" },
+      // Today 18:30
+      { id: "t2", dateKey: Model.dateKeyFor(now), completedAtMs: localMs(2026, 12, 4, 18, 30), minutes: 30, goal: "傍晚" }
+    ]
+  })
+
+  const history = Model.deserializeHistory(rawHistory, now)
+  assert.equal(history.records.length, 3)
+
+  const today = Model.todaySummary(history, now)
+  assert.equal(today.count, 2)
+  assert.equal(today.minutes, 55)
+  // Newest first
+  assert.equal(today.records[0].id, "t2")
+  assert.equal(today.records[1].id, "t1")
+
+  const recent7 = Model.recentDaysSummary(history, now, 7)
+  assert.equal(recent7.length, 7)
+  assert.equal(recent7[0].isToday, true)
+  assert.equal(recent7[0].label, "今天")
+  assert.equal(recent7[0].count, 2)
+  assert.equal(recent7[1].label, "昨天")
+  assert.equal(recent7[1].count, 1)
+})
+
+test("markup-shaped goal text is neutralized for shared tooltip and notification sinks", () => {
+  const settings = Model.normalizeSettings({ focusMinutes: 25 })
+  const t0 = localMs(2026, 12, 4, 12, 0)
+  let state = Model.createInitialState(settings)
+  state = Model.setGoal(state, '<img src="https://example.invalid/x"> 专注 & 测试')
+  const tip = Model.tooltipText(state, Model.createInitialHistory(), t0)
+
+  assert.ok(!tip.includes("<img"))
+  assert.ok(tip.includes("&lt;img"))
+  assert.ok(tip.includes("&amp;"))
+
+  state = Model.start(state, settings, t0)
+  const done = Model.tick(state, Model.createInitialHistory(), settings, t0 + 25 * MIN)
+  assert.ok(!done.event.notificationBody.includes("<img"))
+  assert.ok(done.event.notificationBody.includes("&lt;img"))
+  assert.ok(done.event.notificationBody.includes("&amp;"))
+})
+
+test("soundCommandArgs validates custom sound path and respects soundEnabled", () => {
+  const muted = Model.normalizeSettings({ soundEnabled: false })
+  assert.equal(Model.soundCommandArgs(muted), null)
+
+  const defaultSound = Model.normalizeSettings({ soundEnabled: true, customSoundPath: "" })
+  assert.deepEqual(Model.soundCommandArgs(defaultSound), ["pw-play", Model.DEFAULT_SOUND_PATH])
+
+  const custom = Model.normalizeSettings({ soundEnabled: true, customSoundPath: "/home/ziqi/bell.ogg" })
+  assert.deepEqual(Model.soundCommandArgs(custom), ["pw-play", "/home/ziqi/bell.ogg"])
+
+  // Unsafe control chars/newlines fall back to default path
+  const bad = Model.normalizeSettings({ soundEnabled: true, customSoundPath: "/tmp/a\nrm -rf /" })
+  assert.deepEqual(Model.soundCommandArgs(bad), ["pw-play", Model.DEFAULT_SOUND_PATH])
+})
