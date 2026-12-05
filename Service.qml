@@ -128,15 +128,20 @@ Item {
   }
 
   function skip() {
-    clockNowMs = Date.now()
-    timerState = Model.skip(timerState, settings)
-    scheduleSave(true, false)
-  }
-
-  function selectPhase(nextPhase) {
-    clockNowMs = Date.now()
-    timerState = Model.selectPhase(timerState, nextPhase, settings)
-    scheduleSave(true, false)
+    var now = Date.now()
+    clockNowMs = now
+    var res = Model.skip(timerState, history, settings, now)
+    timerState = res.state
+    if (res.history !== history) {
+      history = res.history
+    }
+    if (res.event) {
+      scheduleSave(true, res.event.completedPhase === "focus")
+      sendNotification(res.event.notificationTitle, res.event.notificationBody)
+      playSound()
+    } else {
+      scheduleSave(true, false)
+    }
   }
 
   function setGoal(rawGoal) {

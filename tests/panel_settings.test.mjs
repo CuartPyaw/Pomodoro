@@ -307,7 +307,7 @@ test(
         }
 
         // 2. Switch to short_break, open settings, type "3" into shortBreakField, click "完成设置"
-        serviceObj.selectPhase("short_break")
+        serviceObj.skip()
         panelObj.settingsOpen = true
         var shortInput = shortField.field.contentItem
         shortInput.forceActiveFocus()
@@ -324,7 +324,7 @@ test(
         }
 
         // 3. Open settings, type "6" into roundsField, leave via header gear button
-        serviceObj.selectPhase("focus")
+        serviceObj.skip()
         panelObj.settingsOpen = true
         var roundsInput = roundsField.field.contentItem
         roundsInput.forceActiveFocus()

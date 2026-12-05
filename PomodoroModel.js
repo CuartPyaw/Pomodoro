@@ -1,4 +1,5 @@
 var MIN_MS = 60 * 1000
+var MIN_COMPLETE_MS = MIN_MS
 var DAY_MS = 24 * 60 * MIN_MS
 
 var DEFAULT_SOUND_PATH = "/usr/share/sounds/freedesktop/stereo/complete.oga"
@@ -253,46 +254,93 @@ function reset(state, settings) {
   return next
 }
 
-function skip(state, settings) {
-  var s = normalizeSettings(settings)
-  var next = cloneState(state || createInitialState(s))
-  if (next.phase === "focus") {
-    // Skipping focus never counts as a completed pomodoro, and clears the current focus goal.
-    next.phase = "short_break"
-    next.goal = ""
-    next.goalLocked = false
-  } else if (next.phase === "long_break") {
-    next.completedInCycle = 0
-    next.phase = "focus"
+function completeFocus(current, hist, s, completedAtMs, recordedDurationMs, now) {
+  var nextHistory = appendRecord(hist, completedAtMs, recordedDurationMs, current.goal, now)
+  current.completedInCycle = current.completedInCycle + 1
+  var nextPhase = current.completedInCycle >= s.roundsBeforeLongBreak
+    ? "long_break"
+    : "short_break"
+  var autoStart = s.autoStartBreak === true
+
+  var today = todaySummary(nextHistory, now)
+  var finishedToday = dateKeyFor(completedAtMs) === today.dateKey
+  var title = finishedToday
+    ? "专注完成 · 今日第 " + today.count + " 个番茄"
+    : "专注已完成"
+  var nextHint = nextPhase === "long_break"
+    ? (autoStart ? "已自动开始休整，充分回血（" + s.longBreakMinutes + " 分钟）" : "好好休整一下（" + s.longBreakMinutes + " 分钟）")
+    : (autoStart ? "已自动开始小憩，放松片刻（" + s.shortBreakMinutes + " 分钟）" : "小憩片刻（" + s.shortBreakMinutes + " 分钟）")
+  var body = current.goal ? "目标：" + escapeMarkup(current.goal) + "\n" + nextHint : nextHint
+  current.goal = ""
+  current.goalLocked = false
+
+  var nextDur = phaseDurationMs(nextPhase, s)
+  current.phase = nextPhase
+  current.durationMs = nextDur
+  current.remainingMs = nextDur
+  if (autoStart) {
+    current.status = "running"
+    current.endAtMs = now + nextDur
   } else {
-    next.phase = "focus"
+    current.status = "idle"
+    current.endAtMs = null
   }
-  var dur = phaseDurationMs(next.phase, s)
-  next.status = "idle"
-  next.durationMs = dur
-  next.remainingMs = dur
-  next.endAtMs = null
-  return next
+
+  return {
+    state: current,
+    history: nextHistory,
+    event: {
+      type: "completed",
+      completedPhase: "focus",
+      nextPhase: nextPhase,
+      autoStarted: autoStart,
+      notificationTitle: title,
+      notificationBody: body
+    }
+  }
 }
 
-function selectPhase(state, phase, settings) {
-  if (!validPhase(phase)) return cloneState(state)
+function skip(state, history, settings, nowMs) {
   var s = normalizeSettings(settings)
-  var next = cloneState(state || createInitialState(s))
-  if (next.phase === "focus" && phase !== "focus") {
-    next.goal = ""
-    next.goalLocked = false
+  var current = cloneState(state || createInitialState(s))
+  var hist = history && Array.isArray(history.records) ? history : createInitialHistory()
+  var now = typeof nowMs === "number" && isFinite(nowMs) ? nowMs : Date.now()
+
+  if (current.phase === "focus") {
+    if (current.status === "running" || current.status === "paused") {
+      var endAt = current.status === "running"
+        ? (typeof current.endAtMs === "number" && isFinite(current.endAtMs) ? current.endAtMs : now)
+        : now
+      var remaining = current.status === "running"
+        ? Math.max(0, endAt - now)
+        : Math.max(0, Math.min(current.durationMs, current.remainingMs || 0))
+      var elapsedMs = Math.max(0, current.durationMs - remaining)
+
+      if (elapsedMs >= MIN_COMPLETE_MS) {
+        var plannedMinutes = clampInt(Math.round(current.durationMs / MIN_MS), 1, 180, 25)
+        var recordedMinutes = clampInt(Math.round(elapsedMs / MIN_MS), 1, plannedMinutes, 1)
+        var completedAt = (current.status === "running" && endAt < now) ? endAt : now
+        return completeFocus(current, hist, s, completedAt, recordedMinutes * MIN_MS, now)
+      }
+    }
+
+    // Idle focus or elapsed < 1 min: pure skip without recording history or advancing cycle.
+    current.phase = "short_break"
+    current.goal = ""
+    current.goalLocked = false
+  } else if (current.phase === "long_break") {
+    current.completedInCycle = 0
+    current.phase = "focus"
+  } else {
+    current.phase = "focus"
   }
-  if (next.phase === "long_break" && phase === "focus" && next.completedInCycle >= s.roundsBeforeLongBreak) {
-    next.completedInCycle = 0
-  }
-  next.phase = phase
-  var dur = phaseDurationMs(phase, s)
-  next.status = "idle"
-  next.durationMs = dur
-  next.remainingMs = dur
-  next.endAtMs = null
-  return next
+
+  var dur = phaseDurationMs(current.phase, s)
+  current.status = "idle"
+  current.durationMs = dur
+  current.remainingMs = dur
+  current.endAtMs = null
+  return { state: current, history: hist, event: null }
 }
 
 function setGoal(state, rawGoal) {
@@ -404,45 +452,20 @@ function tick(state, history, settings, nowMs) {
   }
 
   var completedPhase = current.phase
-  var nextHistory = hist
-  var nextPhase = "focus"
-  var autoStart = false
-  var title = ""
-  var body = ""
-
   if (completedPhase === "focus") {
-    nextHistory = appendRecord(hist, endAt, current.durationMs, current.goal, now)
-    current.completedInCycle = current.completedInCycle + 1
-    if (current.completedInCycle >= s.roundsBeforeLongBreak) {
-      nextPhase = "long_break"
-    } else {
-      nextPhase = "short_break"
-    }
-    autoStart = s.autoStartBreak === true
-
-    var today = todaySummary(nextHistory, now)
-    var finishedToday = dateKeyFor(endAt) === today.dateKey
-    title = finishedToday
-      ? "专注完成 · 今日第 " + today.count + " 个番茄"
-      : "专注已完成"
-    var nextHint = nextPhase === "long_break"
-      ? (autoStart ? "已自动开始休整，充分回血（" + s.longBreakMinutes + " 分钟）" : "好好休整一下（" + s.longBreakMinutes + " 分钟）")
-      : (autoStart ? "已自动开始小憩，放松片刻（" + s.shortBreakMinutes + " 分钟）" : "小憩片刻（" + s.shortBreakMinutes + " 分钟）")
-    body = current.goal ? "目标：" + escapeMarkup(current.goal) + "\n" + nextHint : nextHint
-    current.goal = ""
-    current.goalLocked = false
-  } else {
-    if (completedPhase === "long_break") {
-      current.completedInCycle = 0
-    }
-    nextPhase = "focus"
-    autoStart = s.autoStartFocus === true
-    title = completedPhase === "long_break" ? "休整结束" : "小憩结束"
-    var focusHint = autoStart
-      ? "已自动开启下一轮专注（" + s.focusMinutes + " 分钟）"
-      : "歇好了，准备下一轮专注（" + s.focusMinutes + " 分钟）"
-    body = current.goal ? "继续专注：" + escapeMarkup(current.goal) + "\n" + focusHint : focusHint
+    return completeFocus(current, hist, s, endAt, current.durationMs, now)
   }
+
+  if (completedPhase === "long_break") {
+    current.completedInCycle = 0
+  }
+  var nextPhase = "focus"
+  var autoStart = s.autoStartFocus === true
+  var title = completedPhase === "long_break" ? "休整结束" : "小憩结束"
+  var focusHint = autoStart
+    ? "已自动开启下一轮专注（" + s.focusMinutes + " 分钟）"
+    : "歇好了，准备下一轮专注（" + s.focusMinutes + " 分钟）"
+  var body = current.goal ? "继续专注：" + escapeMarkup(current.goal) + "\n" + focusHint : focusHint
 
   var nextDur = phaseDurationMs(nextPhase, s)
   current.phase = nextPhase
@@ -458,7 +481,7 @@ function tick(state, history, settings, nowMs) {
 
   return {
     state: current,
-    history: nextHistory,
+    history: hist,
     event: {
       type: "completed",
       completedPhase: completedPhase,
@@ -618,6 +641,7 @@ if (typeof module !== "undefined") {
     DEFAULT_SETTINGS: DEFAULT_SETTINGS,
     DEFAULT_SOUND_PATH: DEFAULT_SOUND_PATH,
     MAX_GOAL_LENGTH: MAX_GOAL_LENGTH,
+    MIN_COMPLETE_MS: MIN_COMPLETE_MS,
     RETENTION_DAYS: RETENTION_DAYS,
     normalizeSettings: normalizeSettings,
     sanitizeGoal: sanitizeGoal,
@@ -637,7 +661,6 @@ if (typeof module !== "undefined") {
     toggle: toggle,
     reset: reset,
     skip: skip,
-    selectPhase: selectPhase,
     setGoal: setGoal,
     confirmGoal: confirmGoal,
     replaceGoal: replaceGoal,

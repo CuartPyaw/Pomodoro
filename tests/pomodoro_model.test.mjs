@@ -144,17 +144,15 @@ test("confirmGoal locks non-empty goal immutably until focus ends, is skipped, o
   assert.equal(afterReset.goal, "")
   assert.equal(afterReset.goalLocked, false)
 
-  // Skip during focus clears and unlocks
-  const afterSkip = Model.skip(running, settings)
-  assert.equal(afterSkip.phase, "short_break")
-  assert.equal(afterSkip.goal, "")
-  assert.equal(afterSkip.goalLocked, false)
+  // Skip during focus (< 1 min elapsed) clears and unlocks without recording
+  const afterSkipRes = Model.skip(running, Model.createInitialHistory(), settings, t0)
+  assert.equal(afterSkipRes.event, null)
+  assert.equal(afterSkipRes.state.phase, "short_break")
+  assert.equal(afterSkipRes.state.goal, "")
+  assert.equal(afterSkipRes.state.goalLocked, false)
 
-  // Switching away from focus clears and unlocks
-  const afterSwitch = Model.selectPhase(running, "short_break", settings)
-  assert.equal(afterSwitch.phase, "short_break")
-  assert.equal(afterSwitch.goal, "")
-  assert.equal(afterSwitch.goalLocked, false)
+  // Manual phase switching is disabled
+  assert.equal(Model.selectPhase, undefined)
 })
 
 test("replaceGoal updates, unlocks/clears, and sanitizes an already locked goal", () => {
@@ -252,21 +250,128 @@ test("autoStartBreak and autoStartFocus independently auto-start the next phase 
   assert.equal(focusStart.state.endAtMs, wakeAt + 30 * MIN)
 })
 
-test("skipping focus does NOT count as a completed pomodoro", () => {
+test("skipping idle or under-1-minute focus does NOT count as a completed pomodoro", () => {
   const settings = Model.normalizeSettings({})
+  const history = Model.createInitialHistory()
   const t0 = localMs(2026, 12, 4, 11, 0, 0)
 
-  let state = Model.start(Model.createInitialState(settings), settings, t0)
-  const skipped = Model.skip(state, settings)
+  // Idle focus skip
+  const idleSkip = Model.skip(Model.createInitialState(settings), history, settings, t0)
+  assert.equal(idleSkip.event, null)
+  assert.equal(idleSkip.state.phase, "short_break")
+  assert.equal(idleSkip.state.status, "idle")
+  assert.equal(idleSkip.state.completedInCycle, 0)
+  assert.equal(idleSkip.history.records.length, 0)
 
-  assert.equal(skipped.phase, "short_break")
-  assert.equal(skipped.status, "idle")
-  assert.equal(skipped.completedInCycle, 0)
+  // Running focus < 60s (59.999s) -> pure skip, clears goal, no record
+  let state = Model.confirmGoal(Model.createInitialState(settings), "误触测试")
+  state = Model.start(state, settings, t0)
+  const shortRunSkip = Model.skip(state, history, settings, t0 + 59_999)
+  assert.equal(shortRunSkip.event, null)
+  assert.equal(shortRunSkip.state.phase, "short_break")
+  assert.equal(shortRunSkip.state.status, "idle")
+  assert.equal(shortRunSkip.state.completedInCycle, 0)
+  assert.equal(shortRunSkip.state.goal, "")
+  assert.equal(shortRunSkip.state.goalLocked, false)
+  assert.equal(shortRunSkip.history.records.length, 0)
 
-  // Skipping break returns to focus in idle
-  const backToFocus = Model.skip(skipped, settings)
-  assert.equal(backToFocus.phase, "focus")
-  assert.equal(backToFocus.status, "idle")
+  // Paused focus < 60s even after waiting 10 minutes while paused -> pure skip
+  const pausedShort = Model.pause(state, t0 + 30_000)
+  const shortPauseSkip = Model.skip(pausedShort, history, settings, t0 + 10 * MIN)
+  assert.equal(shortPauseSkip.event, null)
+  assert.equal(shortPauseSkip.state.phase, "short_break")
+  assert.equal(shortPauseSkip.state.completedInCycle, 0)
+  assert.equal(shortPauseSkip.history.records.length, 0)
+
+  // Skipping break returns to focus in idle without event or history
+  const backToFocus = Model.skip(shortRunSkip.state, shortRunSkip.history, settings, t0 + 60_000)
+  assert.equal(backToFocus.event, null)
+  assert.equal(backToFocus.state.phase, "focus")
+  assert.equal(backToFocus.state.status, "idle")
+  assert.equal(backToFocus.history.records.length, 0)
+})
+
+test("early-completing focus at >= 1 minute counts as a pomodoro, rounds elapsed minutes, advances cycle, and respects pause time", () => {
+  const settings = Model.normalizeSettings({
+    focusMinutes: 25,
+    shortBreakMinutes: 5,
+    longBreakMinutes: 15,
+    roundsBeforeLongBreak: 4,
+    autoStartBreak: false
+  })
+  const t0 = localMs(2026, 12, 4, 14, 0, 0)
+
+  // 1. Exact 60s threshold -> 1 min recorded
+  let s1 = Model.confirmGoal(Model.createInitialState(settings), "快速收尾")
+  s1 = Model.start(s1, settings, t0)
+  const done1 = Model.skip(s1, Model.createInitialHistory(), settings, t0 + 60_000)
+  assert.equal(done1.event.type, "completed")
+  assert.equal(done1.event.completedPhase, "focus")
+  assert.equal(done1.event.nextPhase, "short_break")
+  assert.equal(done1.event.autoStarted, false)
+  assert.match(done1.event.notificationTitle, /今日第 1 个番茄/)
+  assert.match(done1.event.notificationBody, /目标：快速收尾/)
+  assert.equal(done1.state.phase, "short_break")
+  assert.equal(done1.state.status, "idle")
+  assert.equal(done1.state.completedInCycle, 1)
+  assert.equal(done1.state.goal, "")
+  assert.equal(done1.state.goalLocked, false)
+  assert.equal(Model.todaySummary(done1.history, t0 + 60_000).count, 1)
+  assert.equal(Model.todaySummary(done1.history, t0 + 60_000).minutes, 1)
+  assert.equal(done1.history.records[0].goal, "快速收尾")
+
+  // 2. Rounding boundaries: 14m20s -> 14m, 14m40s -> 15m, 1m30s -> 2m, 24m50s -> 25m
+  const roundCases = [
+    [14 * MIN + 20_000, 14],
+    [14 * MIN + 40_000, 15],
+    [1 * MIN + 30_000, 2],
+    [24 * MIN + 50_000, 25]
+  ]
+  for (const [elapsedMs, expectedMins] of roundCases) {
+    const running = Model.start(Model.createInitialState(settings), settings, t0)
+    const res = Model.skip(running, Model.createInitialHistory(), settings, t0 + elapsedMs)
+    assert.equal(res.history.records.length, 1)
+    assert.equal(res.history.records[0].minutes, expectedMins)
+  }
+
+  // 3. Paused time is excluded when running after pause: focus 10m, pause 30m, resume 4m40s -> 15m (NOT 45m)
+  let s3 = Model.start(Model.createInitialState(settings), settings, t0)
+  s3 = Model.pause(s3, t0 + 10 * MIN)
+  s3 = Model.start(s3, settings, t0 + 40 * MIN)
+  const done3 = Model.skip(s3, Model.createInitialHistory(), settings, t0 + 44 * MIN + 40_000)
+  assert.equal(done3.history.records[0].minutes, 15)
+
+  // 4. Early-completing while paused uses remainingMs and sets completedAtMs to now
+  let s4 = Model.start(Model.createInitialState(settings), settings, t0)
+  s4 = Model.pause(s4, t0 + 12 * MIN + 35_000)
+  const skipAt = t0 + 32 * MIN
+  const done4 = Model.skip(s4, Model.createInitialHistory(), settings, skipAt)
+  assert.equal(done4.history.records[0].minutes, 13)
+  assert.equal(done4.history.records[0].completedAtMs, skipAt)
+
+  // 5. 4th early completion triggers long_break and respects autoStartBreak: true
+  const autoSettings = Model.normalizeSettings({
+    focusMinutes: 25,
+    shortBreakMinutes: 5,
+    longBreakMinutes: 15,
+    roundsBeforeLongBreak: 4,
+    autoStartBreak: true
+  })
+  let s5 = Model.createInitialState(autoSettings)
+  s5.completedInCycle = 3
+  s5 = Model.start(s5, autoSettings, t0)
+  const done5 = Model.skip(s5, Model.createInitialHistory(), autoSettings, t0 + 10 * MIN)
+  assert.equal(done5.state.phase, "long_break")
+  assert.equal(done5.state.status, "running")
+  assert.equal(done5.state.completedInCycle, 4)
+  assert.equal(done5.state.endAtMs, t0 + 10 * MIN + 15 * MIN)
+  assert.equal(done5.event.autoStarted, true)
+
+  // 6. Reset after 15m of focus still discards without recording
+  const ran15 = Model.pause(Model.start(Model.createInitialState(settings), settings, t0), t0 + 15 * MIN)
+  const resetRes = Model.reset(ran15, settings)
+  assert.equal(resetRes.completedInCycle, 0)
+  assert.equal(resetRes.status, "idle")
 })
 
 test("changing duration affects idle immediately, but leaves running or paused sessions untouched", () => {

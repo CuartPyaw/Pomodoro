@@ -33,6 +33,7 @@ Panel {
   readonly property bool isPaused: status === "paused"
   readonly property bool isIdle: status === "idle"
   readonly property bool isFocus: phase === "focus"
+  readonly property bool canCompleteFocus: isFocus && !isIdle
   readonly property bool showBarTime: !isIdle && !button.vertical
   readonly property bool serviceReady: !!service && service.stateLoaded
 
@@ -164,6 +165,9 @@ Panel {
         panel.loadedContent.prepareOnOpen()
       }
     } else {
+      if (panel.loadedContent && typeof panel.loadedContent.clearPendingSpaceClose === "function") {
+        panel.loadedContent.clearPendingSpaceClose()
+      }
       if (panel.loadedContent && typeof panel.loadedContent.cancelLockedGoalEdit === "function") {
         panel.loadedContent.cancelLockedGoalEdit()
       }
@@ -308,6 +312,8 @@ Panel {
 
       property bool editingLockedGoal: false
       property bool pendingCursorToEnd: false
+      property bool pendingCloseOnSpaceRelease: false
+      property bool _activateFromReturn: false
       readonly property bool showingGoalInput: root.isFocus && (!root.goalLocked || editingLockedGoal)
       readonly property bool shouldAutoFocusGoal: root.isFocus && root.isIdle && !root.goalLocked && !root.settingsOpen
       readonly property Item initialFocusTarget: shouldAutoFocusGoal ? goalInput : keyCatcher
@@ -319,7 +325,31 @@ Panel {
         || longBreakField.field.activeFocus
         || roundsField.field.activeFocus
 
-      blocked: textInputFocused
+      blocked: textInputFocused || pendingCloseOnSpaceRelease
+
+      Keys.onPressed: function(event) {
+        if (pendingCloseOnSpaceRelease) {
+          event.accepted = true
+        }
+      }
+
+      Keys.onReleased: function(event) {
+        if (!pendingCloseOnSpaceRelease) return
+        if (event.key === Qt.Key_Space && !event.isAutoRepeat) {
+          event.accepted = true
+          pendingCloseOnSpaceRelease = false
+          if (root.opened) root.close()
+        } else {
+          event.accepted = true
+        }
+      }
+
+      onActiveFocusChanged: {
+        if (!activeFocus && pendingCloseOnSpaceRelease) {
+          pendingCloseOnSpaceRelease = false
+          if (root.opened) root.close()
+        }
+      }
 
       Component.onCompleted: {
         if (root.opened) prepareOnOpen()
@@ -330,8 +360,12 @@ Panel {
         else root.close()
       }
 
+      onReturnRequested: _activateFromReturn = true
+
       onActivateRequested: {
-        if (!root.settingsOpen) keyCatcher.toggleTimerFromPanel()
+        var fromSpace = !keyCatcher._activateFromReturn
+        keyCatcher._activateFromReturn = false
+        if (!root.settingsOpen) keyCatcher.toggleTimerFromPanel(fromSpace)
       }
 
       onTabRequested: {
@@ -360,21 +394,19 @@ Panel {
           root.service.reset()
           goalInput.text = root.goal
         } else if (lower === "s") {
-          keyCatcher.editingLockedGoal = false
-          root.service.skip()
-          goalInput.text = root.goal
+          keyCatcher.skipOrCompleteFromPanel()
         } else if (lower === "m") {
           root.persistSettings({ soundEnabled: !root.effectiveSettings.soundEnabled })
-        } else if (t === "1") {
-          keyCatcher.selectPhaseFromPanel("focus")
-        } else if (t === "2") {
-          keyCatcher.selectPhaseFromPanel("short_break")
-        } else if (t === "3") {
-          keyCatcher.selectPhaseFromPanel("long_break")
         }
       }
 
+      function clearPendingSpaceClose() {
+        pendingCloseOnSpaceRelease = false
+        _activateFromReturn = false
+      }
+
       function prepareOnOpen() {
+        clearPendingSpaceClose()
         if (!shouldAutoFocusGoal) {
           pendingCursorToEnd = false
           return
@@ -418,7 +450,6 @@ Panel {
       }
 
       function confirmGoalInput() {
-        var startingFocusFromIdle = root.isFocus && root.isIdle
         if (editingLockedGoal) {
           editingLockedGoal = false
           if (root.service) root.service.replaceGoal(goalInput.text)
@@ -427,13 +458,9 @@ Panel {
         }
         goalInput.text = root.goal
         keyCatcher.forceActiveFocus()
-        if (startingFocusFromIdle && root.service) {
-          root.service.start()
-          root.close()
-        }
       }
 
-      function toggleTimerFromPanel() {
+      function toggleTimerFromPanel(deferCloseOnSpaceRelease) {
         if (!root.service) return
         var startingFocusFromIdle = root.isFocus && root.isIdle
         if (editingLockedGoal) {
@@ -444,13 +471,29 @@ Panel {
           commitGoal()
         }
         root.service.toggleTimer()
-        if (startingFocusFromIdle) root.close()
+        if (startingFocusFromIdle) {
+          if (deferCloseOnSpaceRelease) {
+            keyCatcher.forceActiveFocus()
+            keyCatcher.pendingCloseOnSpaceRelease = true
+          } else {
+            root.close()
+          }
+        }
       }
 
-      function selectPhaseFromPanel(phase) {
-        closeSettings()
-        editingLockedGoal = false
-        if (root.service && root.phase !== phase) root.service.selectPhase(phase)
+      function skipOrCompleteFromPanel() {
+        if (!root.service) return
+        if (root.canCompleteFocus) {
+          if (editingLockedGoal) {
+            editingLockedGoal = false
+            root.service.replaceGoal(goalInput.text)
+          } else {
+            commitGoal()
+          }
+        } else {
+          editingLockedGoal = false
+        }
+        root.service.skip()
         goalInput.text = root.goal
       }
 
@@ -561,56 +604,41 @@ Panel {
         width: parent.width
         spacing: Style.space(10)
 
-        // --- Header: Phase Switcher + Quick Tools ---
+        // --- Header: Title + Quick Tools ---
         Row {
           id: headerRow
           width: parent.width
           spacing: Style.space(6)
 
           Row {
-            id: phaseTabs
-            spacing: Style.space(4)
+            id: headerTitle
+            spacing: Style.space(6)
             anchors.verticalCenter: parent.verticalCenter
 
-            Button {
-              text: Model.phaseLabel("focus")
-              tooltipText: "专注 (1)"
-              foreground: root.panelForeground
-              fontFamily: root.uiFont
-              fontSize: Style.font.bodySmall
-              horizontalPadding: Style.space(9)
-              verticalPadding: Style.space(4)
-              selected: root.phase === "focus" && !root.settingsOpen
-              onClicked: keyCatcher.selectPhaseFromPanel("focus")
+            Text {
+              textFormat: Text.PlainText
+              anchors.verticalCenter: parent.verticalCenter
+              text: root.settingsOpen ? "󰒓" : root.barGlyph
+              color: !root.settingsOpen && root.isFocus && root.isRunning ? Commons.Color.accent : root.panelForeground
+              font.family: root.uiFont
+              font.pixelSize: Style.font.icon
+              renderType: Text.NativeRendering
             }
 
-            Button {
-              text: Model.phaseLabel("short_break")
-              tooltipText: "小憩 (2)"
-              foreground: root.panelForeground
-              fontFamily: root.uiFont
-              fontSize: Style.font.bodySmall
-              horizontalPadding: Style.space(9)
-              verticalPadding: Style.space(4)
-              selected: root.phase === "short_break" && !root.settingsOpen
-              onClicked: keyCatcher.selectPhaseFromPanel("short_break")
-            }
-
-            Button {
-              text: Model.phaseLabel("long_break")
-              tooltipText: "休整 (3)"
-              foreground: root.panelForeground
-              fontFamily: root.uiFont
-              fontSize: Style.font.bodySmall
-              horizontalPadding: Style.space(9)
-              verticalPadding: Style.space(4)
-              selected: root.phase === "long_break" && !root.settingsOpen
-              onClicked: keyCatcher.selectPhaseFromPanel("long_break")
+            Text {
+              textFormat: Text.PlainText
+              anchors.verticalCenter: parent.verticalCenter
+              text: root.settingsOpen ? "插件设置" : "番茄钟"
+              color: root.panelForeground
+              font.family: root.uiFont
+              font.pixelSize: Style.font.subtitle
+              font.bold: true
+              renderType: Text.NativeRendering
             }
           }
 
           Item {
-            width: Math.max(0, headerRow.width - phaseTabs.implicitWidth - headerActions.implicitWidth - Style.space(12))
+            width: Math.max(0, headerRow.width - headerTitle.implicitWidth - headerActions.implicitWidth - Style.space(12))
             height: 1
           }
 
@@ -704,13 +732,14 @@ Panel {
                     && root.isFocus && root.isIdle
                     && goalInput.text === "" && goalInput.preeditText === "") {
                   event.accepted = true
+                  if (event.isAutoRepeat) return
                   if (keyCatcher.editingLockedGoal) {
                     keyCatcher.editingLockedGoal = false
                     if (root.service) root.service.replaceGoal("")
                   }
                   keyCatcher.forceActiveFocus()
                   if (root.service) root.service.start()
-                  root.close()
+                  keyCatcher.pendingCloseOnSpaceRelease = true
                 } else {
                   event.accepted = false
                 }
@@ -942,9 +971,9 @@ Panel {
 
             Button {
               id: skipBtn
-              text: "跳过"
-              iconText: "󰒭"
-              tooltipText: "跳过当前阶段 (S)"
+              text: "结束"
+              iconText: root.canCompleteFocus ? "󰄬" : "󰒭"
+              tooltipText: root.canCompleteFocus ? "提前结束本轮专注 (S)（满 1 分钟计入）" : "结束当前阶段 (S)"
               foreground: root.panelForeground
               fontFamily: root.uiFont
               fontSize: Style.font.body
@@ -953,10 +982,8 @@ Panel {
               verticalPadding: Style.space(7)
               bordered: true
               onClicked: {
-                keyCatcher.editingLockedGoal = false
                 keyCatcher.forceActiveFocus()
-                if (root.service) root.service.skip()
-                goalInput.text = root.goal
+                keyCatcher.skipOrCompleteFromPanel()
               }
             }
 
@@ -1227,12 +1254,12 @@ Panel {
             text: {
               if (keyCatcher.showingGoalInput && goalInput.activeFocus) {
                 if (keyCatcher.editingLockedGoal) return "Enter 确认修改 · Esc 取消"
-                if (root.isIdle) return "Enter 锁定并开始 · Space 直接开始 · Esc 返回"
+                if (root.isIdle) return "Enter 锁定目标 · Space 直接开始 · Esc 返回"
                 return "Enter 锁定目标 · Esc 返回"
               }
               return root.isFocus
-                ? "Space 启停 · i 目标 · S 跳过 · R 重置 · Esc 关闭"
-                : "Space 启停 · S 跳过 · R 重置 · Esc 关闭"
+                ? "Space 启停 · i 目标 · S 结束 · R 重置 · Esc 关闭"
+                : "Space 启停 · S 结束 · R 重置 · Esc 关闭"
             }
             color: Qt.darker(root.panelForeground, 1.8)
             font.family: root.uiFont
