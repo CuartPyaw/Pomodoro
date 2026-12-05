@@ -12,8 +12,16 @@ const omarchyShellDir = "/usr/share/omarchy/shell";
 
 const hasQuickshellEnv = fs.existsSync("/usr/bin/quickshell") && fs.existsSync(omarchyShellDir);
 
-function runKeyboardHarness(qmlStepsBody) {
-  const workDir = fs.mkdtempSync(path.join(os.tmpdir(), "pomodoro-kbd-test-"));
+function runKeyboardHarness(qmlStepsBody, options = {}) {
+  const {
+    reduceMotion = true,
+    stepInterval = 120,
+    useCardWrapper = false,
+    barPosition = "top",
+    timeoutMs = 10000,
+  } = options;
+
+  const workDir = fs.mkdtempSync(path.join(os.tmpdir(), "pomodoro-qml-kbd-test-"));
   const configDir = path.join(workDir, "config");
   const uiDir = path.join(configDir, "Ui");
   const homeDir = path.join(workDir, "home");
@@ -32,6 +40,65 @@ function runKeyboardHarness(qmlStepsBody) {
     fs.symlinkSync(path.join(omarchyShellDir, "Ui", name), path.join(uiDir, name));
   }
 
+  const cardBody = useCardWrapper
+    ? `BorderSurface {
+    id: card
+    anchors.fill: parent
+    color: Commons.Color.popups.background
+    borderSpec: root.borderSpec
+    padding: root.padding
+    radius: Style.cornerRadius
+    property real shown: root.open ? 1 : 0
+    Behavior on shown {
+      NumberAnimation {
+        duration: Style.duration(shown > 0 ? 180 : 120)
+        easing.type: Easing.Bezier
+        easing.bezierCurve: Style.easeOut
+      }
+    }
+    opacity: shown
+    transform: Scale {
+      origin.x: card.width / 2
+      origin.y: 0
+      xScale: 0.97 + 0.03 * card.shown
+      yScale: 0.97 + 0.03 * card.shown
+    }
+    Item {
+      id: contentHolder
+      anchors.fill: parent
+      anchors.margins: root.padding
+      TestCase {
+        id: qtest
+        when: false
+        name: "PomodoroKeyboardHarness"
+      }
+      Loader {
+        id: contentLoader
+        anchors.fill: parent
+        focus: true
+        active: root.contentRequested && root.content !== null
+        sourceComponent: root.content
+      }
+    }
+  }`
+    : `Item {
+    id: contentHolder
+    anchors.fill: parent
+    anchors.margins: root.padding
+    TestCase {
+      id: qtest
+      when: false
+      name: "PomodoroKeyboardHarness"
+    }
+    Loader {
+      id: contentLoader
+      anchors.fill: parent
+      focus: true
+      active: root.contentRequested && root.content !== null
+      sourceComponent: root.content
+    }
+  }`;
+
   fs.writeFileSync(
     path.join(uiDir, "KeyboardPanel.qml"),
     `import QtQuick
@@ -49,7 +116,7 @@ FloatingWindow {
   property int padding: 12
   property int contentWidth: 320
   property int contentHeight: 400
-  property var borderSpec: null
+  property var borderSpec: Border.surfaceSpec("popups", "border", Commons.Color.popups.border, 2)
   property bool centerOnBar: false
   property bool open: false
   property int gap: 8
@@ -66,7 +133,7 @@ FloatingWindow {
 
   implicitWidth: Math.max(contentWidth + padding * 2, 360)
   implicitHeight: Math.max(contentHeight + padding * 2, 520)
-  visible: open
+  visible: ${useCardWrapper ? "open || card.shown > 0" : "open"}
   color: "#1a1b26"
 
   function fittedContentWidth(w) { return w }
@@ -91,23 +158,7 @@ FloatingWindow {
     qtest.keyRelease(key, modifiers || Qt.NoModifier)
   }
 
-  Item {
-    id: contentHolder
-    anchors.fill: parent
-    anchors.margins: root.padding
-    TestCase {
-      id: qtest
-      when: false
-      name: "PomodoroKeyboardHarness"
-    }
-    Loader {
-      id: contentLoader
-      anchors.fill: parent
-      focus: true
-      active: root.contentRequested && root.content !== null
-      sourceComponent: root.content
-    }
-  }
+  ${cardBody}
 }
 `
   );
@@ -127,6 +178,7 @@ ShellRoot {
   property var serviceObj: null
   property var panelObj: null
   property var results: ({})
+  property var testState: ({})
 
   QtObject {
     id: fakeShell
@@ -146,6 +198,7 @@ ShellRoot {
     property string fontFamily: Style.font.family
     property bool foregroundAnimationEnabled: false
     property bool vertical: false
+    property string position: "${barPosition}"
     property var screen: null
     function switchPanelFrom(p, dir) { return false }
   }
@@ -191,6 +244,7 @@ ShellRoot {
   }
 
   Component.onCompleted: {
+    Style.reduceMotion = ${reduceMotion ? "true" : "false"}
     var svcComp = Qt.createComponent("${pluginUrl}/Service.qml")
     if (svcComp.status !== Component.Ready) {
       emitResult({ error: "Service load: " + svcComp.errorString() })
@@ -210,7 +264,7 @@ ShellRoot {
   property int step: 0
   Timer {
     id: stepTimer
-    interval: 120
+    interval: ${stepInterval}
     repeat: true
     onTriggered: {
       step++
@@ -287,7 +341,7 @@ ShellRoot {
 
     const timer = setTimeout(() => {
       finish(new Error(`Quickshell harness timed out:\n${output}`));
-    }, 10000);
+    }, timeoutMs);
   });
 }
 
@@ -1096,6 +1150,398 @@ test(
       phase: "short_break",
       status: "running",
       endAtUnchanged: true,
+    });
+  }
+);
+
+test(
+  "plays 3-beat press-pop-retract animation on idle focus start across Space hold, click, Enter, interrupts, and bar edges",
+  { skip: !hasQuickshellEnv },
+  async () => {
+    const result = await runKeyboardHarness(
+      `
+      var kbdWin = findChild(panelObj, function(it) { return it && typeof it.sendKey === "function" })
+      var buttonItem = findChild(panelObj, function(it) { return it && typeof it.pressScale === "number" })
+      var card = findChild(panelObj, function(it) { return it && typeof it.shown === "number" && "borderSpec" in it })
+      var keyCatcher = findChild(panelObj, function(it) { return it && typeof it.enterGoalInput === "function" })
+      var goalInput = findChild(panelObj, function(it) { return it && it.placeholderText && it.placeholderText.indexOf("专注做什么") !== -1 })
+      var primaryBtn = findChild(panelObj, function(it) { return it && typeof it.clicked === "function" && it.selected === true && it.bordered === true && it.text.indexOf("开始") !== -1 })
+
+      if (!shellRoot.testState.init) {
+        shellRoot.testState.init = true
+        shellRoot.testState.stage = "openForSpaceHold"
+        shellRoot.testState.ticksInStage = 0
+        shellRoot.testState.phaseHistory = []
+        shellRoot.testState.retractSample = null
+        panelObj.focusClosePhaseChanged.connect(function() {
+          shellRoot.testState.phaseHistory.push(panelObj.focusClosePhase)
+          if (panelObj.focusClosePhase === "retracting") {
+            results.atRetractStart = {
+              opened: panelObj.opened,
+              scale: panelObj.focusCloseScaleValue,
+              offset: panelObj.focusCloseOffset
+            }
+          }
+        })
+      }
+
+      if (panelObj.focusClosePhase === "retracting") {
+        shellRoot.testState.retractSample = {
+          scale: panelObj.focusCloseScaleValue,
+          offset: panelObj.focusCloseOffset
+        }
+      }
+
+      shellRoot.testState.ticksInStage++
+
+      if (shellRoot.testState.stage === "openForSpaceHold") {
+        if (shellRoot.testState.ticksInStage === 1) {
+          panelObj.open()
+        } else if (shellRoot.testState.ticksInStage >= 3 && goalInput && goalInput.activeFocus) {
+          results.anchorIdle = {
+            isNotButton: kbdWin.anchorItem !== buttonItem,
+            anchorX: kbdWin.anchorItem.x,
+            anchorWidth: kbdWin.anchorItem.width,
+            slotWidth: Style.bar.iconSlot,
+            buttonWidth: buttonItem.width
+          }
+          shellRoot.testState.phaseHistory = []
+          kbdWin.pressKey(Qt.Key_Space)
+          results.spacePressed = {
+            status: serviceObj.status,
+            opened: panelObj.opened,
+            phase: panelObj.focusClosePhase,
+            waitingRelease: panelObj.focusCloseWaitingRelease,
+            pendingClose: keyCatcher.pendingCloseOnSpaceRelease,
+            blocked: keyCatcher.blocked,
+            attachedToCard: panelObj.focusCloseAttachedToCard,
+            cardTransformCount: card ? card.transform.length : -1
+          }
+          shellRoot.testState.stage = "holdSpace"
+          shellRoot.testState.ticksInStage = 0
+        }
+      } else if (shellRoot.testState.stage === "holdSpace") {
+        if (shellRoot.testState.ticksInStage === 5) {
+          // ~100ms held: press animation (60ms) has settled at 0.985 while waiting for release
+          kbdWin.sendKey(Qt.Key_S)
+          kbdWin.sendKey(Qt.Key_R)
+          results.whileHeld = {
+            status: serviceObj.status,
+            phase: panelObj.focusClosePhase,
+            scale: Math.round(panelObj.focusCloseScaleValue * 1000) / 1000,
+            offset: Math.round(panelObj.focusCloseOffset * 100) / 100,
+            opened: panelObj.opened
+          }
+          kbdWin.releaseKey(Qt.Key_Space)
+          results.spaceReleased = {
+            phase: panelObj.focusClosePhase,
+            waitingRelease: panelObj.focusCloseWaitingRelease,
+            pendingClose: keyCatcher.pendingCloseOnSpaceRelease,
+            opened: panelObj.opened
+          }
+          shellRoot.testState.stage = "waitSpaceAnimDone"
+          shellRoot.testState.ticksInStage = 0
+        }
+      } else if (shellRoot.testState.stage === "waitSpaceAnimDone") {
+        if (panelObj.focusClosePhase === "popping" && !results.popSample) {
+          results.popSample = {
+            scale: panelObj.focusCloseScaleValue,
+            offset: panelObj.focusCloseOffset,
+            opened: panelObj.opened
+          }
+        }
+        if (panelObj.focusClosePhase === "idle" && shellRoot.testState.ticksInStage >= 2) {
+          results.spaceAnimDone = {
+            history: shellRoot.testState.phaseHistory.slice(),
+            opened: panelObj.opened,
+            scale: panelObj.focusCloseScaleValue,
+            offset: panelObj.focusCloseOffset,
+            retractObserved: shellRoot.testState.retractSample !== null
+              && shellRoot.testState.retractSample.offset <= 0
+              && shellRoot.testState.retractSample.scale <= 1.018
+          }
+          // Non-idle pause + manual Esc must NOT trigger bounce
+          panelObj.open()
+          shellRoot.testState.stage = "checkNonIdleAndEsc"
+          shellRoot.testState.ticksInStage = 0
+        }
+      } else if (shellRoot.testState.stage === "checkNonIdleAndEsc") {
+        if (shellRoot.testState.ticksInStage >= 3 && panelObj.revealProgress >= 1) {
+          results.anchorRunning = {
+            isNotButton: kbdWin.anchorItem !== buttonItem,
+            anchorX: kbdWin.anchorItem.x,
+            anchorWidth: kbdWin.anchorItem.width,
+            slotWidth: Style.bar.iconSlot,
+            buttonWidth: buttonItem.width,
+            revealProgress: panelObj.revealProgress
+          }
+          shellRoot.testState.phaseHistory = []
+          kbdWin.sendKey(Qt.Key_Space)
+          results.pauseDuringRun = {
+            status: serviceObj.status,
+            opened: panelObj.opened,
+            phase: panelObj.focusClosePhase
+          }
+          kbdWin.sendKey(Qt.Key_Escape)
+          results.manualEscClose = {
+            opened: panelObj.opened,
+            phase: panelObj.focusClosePhase,
+            historyLen: shellRoot.testState.phaseHistory.length
+          }
+          // Skip to short_break, start break -> no bounce
+          serviceObj.skip()
+          panelObj.open()
+          shellRoot.testState.stage = "checkBreakStart"
+          shellRoot.testState.ticksInStage = 0
+        }
+      } else if (shellRoot.testState.stage === "checkBreakStart") {
+        if (shellRoot.testState.ticksInStage === 3) {
+          shellRoot.testState.phaseHistory = []
+          kbdWin.sendKey(Qt.Key_Space)
+          results.breakStart = {
+            phase: serviceObj.phase,
+            status: serviceObj.status,
+            opened: panelObj.opened,
+            animPhase: panelObj.focusClosePhase,
+            historyLen: shellRoot.testState.phaseHistory.length
+          }
+          // Reset back to idle focus, test primary button click auto-chain
+          serviceObj.reset()
+          if (serviceObj.phase !== "focus") serviceObj.skip()
+          shellRoot.testState.phaseHistory = []
+          primaryBtn.clicked()
+          results.buttonClickStart = {
+            status: serviceObj.status,
+            phase: panelObj.focusClosePhase,
+            opened: panelObj.opened
+          }
+          shellRoot.testState.stage = "waitButtonAnimDone"
+          shellRoot.testState.ticksInStage = 0
+        }
+      } else if (shellRoot.testState.stage === "waitButtonAnimDone") {
+        if (panelObj.focusClosePhase === "idle" && shellRoot.testState.ticksInStage >= 2) {
+          results.buttonAnimDone = {
+            history: shellRoot.testState.phaseHistory.slice(),
+            opened: panelObj.opened,
+            scale: panelObj.focusCloseScaleValue,
+            offset: panelObj.focusCloseOffset
+          }
+          // Reset to idle, test Enter in command mode auto-chain
+          serviceObj.reset()
+          panelObj.open()
+          shellRoot.testState.stage = "enterCommandModeAndStart"
+          shellRoot.testState.ticksInStage = 0
+        }
+      } else if (shellRoot.testState.stage === "enterCommandModeAndStart") {
+        if (shellRoot.testState.ticksInStage === 3) {
+          kbdWin.sendKey(Qt.Key_Escape)
+          shellRoot.testState.phaseHistory = []
+          kbdWin.sendKey(Qt.Key_Return)
+          results.enterStart = {
+            status: serviceObj.status,
+            phase: panelObj.focusClosePhase,
+            opened: panelObj.opened
+          }
+          shellRoot.testState.stage = "waitEnterAnimDone"
+          shellRoot.testState.ticksInStage = 0
+        }
+      } else if (shellRoot.testState.stage === "waitEnterAnimDone") {
+        if (panelObj.focusClosePhase === "idle" && shellRoot.testState.ticksInStage >= 2) {
+          results.enterAnimDone = {
+            history: shellRoot.testState.phaseHistory.slice(),
+            opened: panelObj.opened,
+            scale: panelObj.focusCloseScaleValue,
+            offset: panelObj.focusCloseOffset
+          }
+          // Test Esc interrupt during Space hold/pressing
+          serviceObj.reset()
+          panelObj.open()
+          shellRoot.testState.stage = "testEscInterrupt"
+          shellRoot.testState.ticksInStage = 0
+        }
+      } else if (shellRoot.testState.stage === "testEscInterrupt") {
+        if (shellRoot.testState.ticksInStage === 3) {
+          kbdWin.pressKey(Qt.Key_Space)
+          var beforeEsc = panelObj.focusClosePhase
+          kbdWin.sendKey(Qt.Key_Escape)
+          kbdWin.releaseKey(Qt.Key_Space)
+          results.escInterrupt = {
+            beforeEsc: beforeEsc,
+            phase: panelObj.focusClosePhase,
+            opened: panelObj.opened,
+            pendingClose: keyCatcher.pendingCloseOnSpaceRelease,
+            scale: panelObj.focusCloseScaleValue,
+            offset: panelObj.focusCloseOffset
+          }
+          // Test reopen interrupt during retracting
+          serviceObj.reset()
+          panelObj.open()
+          shellRoot.testState.stage = "triggerRetractInterrupt"
+          shellRoot.testState.ticksInStage = 0
+        }
+      } else if (shellRoot.testState.stage === "triggerRetractInterrupt") {
+        if (shellRoot.testState.ticksInStage === 3) {
+          kbdWin.sendKey(Qt.Key_Escape)
+          kbdWin.sendKey(Qt.Key_Return)
+          shellRoot.testState.stage = "waitRetractToInterrupt"
+          shellRoot.testState.ticksInStage = 0
+        }
+      } else if (shellRoot.testState.stage === "waitRetractToInterrupt") {
+        if (panelObj.focusClosePhase === "retracting") {
+          panelObj.open()
+          results.reopenInterrupt = {
+            opened: panelObj.opened,
+            phase: panelObj.focusClosePhase,
+            scale: panelObj.focusCloseScaleValue,
+            offset: panelObj.focusCloseOffset
+          }
+          // Test 4-edge offset mapping
+          panelObj.focusCloseOffset = 6
+          fakeBar.position = "top"
+          var topOff = [panelObj.focusCloseOffsetX, panelObj.focusCloseOffsetY]
+          fakeBar.position = "bottom"
+          var bottomOff = [panelObj.focusCloseOffsetX, panelObj.focusCloseOffsetY]
+          fakeBar.position = "left"
+          var leftOff = [panelObj.focusCloseOffsetX, panelObj.focusCloseOffsetY]
+          fakeBar.position = "right"
+          var rightOff = [panelObj.focusCloseOffsetX, panelObj.focusCloseOffsetY]
+          panelObj.focusCloseOffset = 0
+          results.edgeOffsets = {
+            top: topOff,
+            bottom: bottomOff,
+            left: leftOff,
+            right: rightOff
+          }
+          emitResult(results)
+        }
+      }
+      `,
+      {
+        reduceMotion: false,
+        stepInterval: 20,
+        useCardWrapper: true,
+        timeoutMs: 12000,
+      }
+    );
+
+    assert.equal(result.error, undefined);
+
+    assert.equal(result.anchorIdle.isNotButton, true);
+    assert.equal(result.anchorIdle.anchorX, 0);
+    assert.equal(result.anchorIdle.anchorWidth, result.anchorIdle.slotWidth);
+    assert.equal(result.anchorIdle.buttonWidth, result.anchorIdle.slotWidth);
+
+    assert.equal(result.anchorRunning.isNotButton, true);
+    assert.equal(result.anchorRunning.anchorX, 0);
+    assert.equal(result.anchorRunning.anchorWidth, result.anchorRunning.slotWidth);
+    assert.equal(result.anchorRunning.revealProgress, 1);
+    assert.ok(result.anchorRunning.buttonWidth > result.anchorRunning.slotWidth);
+
+    assert.deepEqual(result.spacePressed, {
+      status: "running",
+      opened: true,
+      phase: "pressing",
+      waitingRelease: true,
+      pendingClose: true,
+      blocked: true,
+      attachedToCard: true,
+      cardTransformCount: 3,
+    });
+
+    assert.deepEqual(result.whileHeld, {
+      status: "running",
+      phase: "pressing",
+      scale: 0.985,
+      offset: 0,
+      opened: true,
+    });
+
+    assert.deepEqual(result.spaceReleased, {
+      phase: "popping",
+      waitingRelease: false,
+      pendingClose: false,
+      opened: true,
+    });
+
+    assert.equal(result.atRetractStart.opened, false);
+    assert.ok(Math.abs(result.atRetractStart.scale - 1.018) < 0.005);
+    assert.ok(result.atRetractStart.offset > 4);
+
+    assert.deepEqual(result.spaceAnimDone, {
+      history: ["pressing", "popping", "retracting", "idle"],
+      opened: false,
+      scale: 1,
+      offset: 0,
+      retractObserved: true,
+    });
+
+    assert.deepEqual(result.pauseDuringRun, {
+      status: "paused",
+      opened: true,
+      phase: "idle",
+    });
+
+    assert.deepEqual(result.manualEscClose, {
+      opened: false,
+      phase: "idle",
+      historyLen: 0,
+    });
+
+    assert.deepEqual(result.breakStart, {
+      phase: "short_break",
+      status: "running",
+      opened: true,
+      animPhase: "idle",
+      historyLen: 0,
+    });
+
+    assert.deepEqual(result.buttonClickStart, {
+      status: "running",
+      phase: "pressing",
+      opened: true,
+    });
+
+    assert.deepEqual(result.buttonAnimDone, {
+      history: ["pressing", "popping", "retracting", "idle"],
+      opened: false,
+      scale: 1,
+      offset: 0,
+    });
+
+    assert.deepEqual(result.enterStart, {
+      status: "running",
+      phase: "pressing",
+      opened: true,
+    });
+
+    assert.deepEqual(result.enterAnimDone, {
+      history: ["pressing", "popping", "retracting", "idle"],
+      opened: false,
+      scale: 1,
+      offset: 0,
+    });
+
+    assert.deepEqual(result.escInterrupt, {
+      beforeEsc: "pressing",
+      phase: "idle",
+      opened: false,
+      pendingClose: false,
+      scale: 1,
+      offset: 0,
+    });
+
+    assert.deepEqual(result.reopenInterrupt, {
+      opened: true,
+      phase: "idle",
+      scale: 1,
+      offset: 0,
+    });
+
+    assert.deepEqual(result.edgeOffsets, {
+      top: [0, 6],
+      bottom: [0, -6],
+      left: [6, 0],
+      right: [-6, 0],
     });
   }
 );

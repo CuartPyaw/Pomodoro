@@ -72,6 +72,32 @@ Panel {
     ? (idleIndicatorWidth + (activeIndicatorWidth - idleIndicatorWidth) * revealProgress)
     : 0
 
+  // 3-beat focus-start auto-close animation ("press -> pop -> retract").
+  readonly property int focusClosePressDuration: 60
+  readonly property int focusClosePopDuration: 90
+  readonly property int focusCloseRetractDuration: 120
+  readonly property real focusClosePressScale: 0.985
+  readonly property real focusClosePopScale: 1.018
+  readonly property real focusCloseRetractScale: focusCloseAttachedToCard ? 0.98 : 0.95
+  readonly property real focusClosePopOffset: Style.space(6)
+  readonly property real focusCloseRetractOffset: -Style.space(12)
+
+  property string focusClosePhase: "idle" // "idle" | "pressing" | "popping" | "retracting"
+  property bool focusCloseWaitingRelease: false
+  property bool _closingForFocusRetract: false
+  property real focusCloseScaleValue: 1.0
+  property real focusCloseOffset: 0
+  property Item focusCloseTransformTarget: null
+  property bool focusCloseAttachedToCard: false
+  readonly property bool focusCloseAnimating: focusClosePhase === "pressing" || focusClosePhase === "popping"
+  readonly property string barPos: bar && bar.position ? bar.position : "top"
+  readonly property real focusCloseOffsetX: barPos === "left"
+    ? focusCloseOffset
+    : (barPos === "right" ? -focusCloseOffset : 0)
+  readonly property real focusCloseOffsetY: barPos === "bottom"
+    ? -focusCloseOffset
+    : (barPos === "top" ? focusCloseOffset : 0)
+
   property bool settingsOpen: false
   property bool statsExpanded: false
   property string statsTab: "today" // "today" | "week"
@@ -125,6 +151,98 @@ Panel {
     revealProgress = showBarTime ? 1 : 0
   }
 
+  function attachFocusCloseTransform(contentItem) {
+    if (!contentItem) return
+    var loader = contentItem.parent
+    var holder = loader ? loader.parent : null
+    var maybeCard = holder ? holder.parent : null
+    var isCard = !!(maybeCard && typeof maybeCard.shown === "number" && "borderSpec" in maybeCard)
+    var target = isCard ? maybeCard : contentItem
+    if (focusCloseTransformTarget === target) return
+    target.transform.push(focusCloseScale)
+    target.transform.push(focusCloseTranslate)
+    focusCloseTransformTarget = target
+    focusCloseAttachedToCard = isCard
+  }
+
+  function stopFocusCloseAnimations() {
+    focusPressAnim.stop()
+    focusPopAnim.stop()
+    focusRetractAnim.stop()
+  }
+
+  function resetFocusCloseTransform() {
+    stopFocusCloseAnimations()
+    focusClosePhase = "idle"
+    focusCloseWaitingRelease = false
+    focusCloseScaleValue = 1.0
+    focusCloseOffset = 0
+  }
+
+  function cancelFocusCloseAnimation() {
+    resetFocusCloseTransform()
+  }
+
+  function beginFocusClose(waitForSpaceRelease) {
+    attachFocusCloseTransform(panel.loadedContent)
+    if (Style.duration(focusClosePressDuration) <= 0 && Style.duration(focusClosePopDuration) <= 0) {
+      resetFocusCloseTransform()
+      if (!waitForSpaceRelease && root.opened) root.close()
+      return
+    }
+    stopFocusCloseAnimations()
+    focusCloseScaleValue = 1.0
+    focusCloseOffset = 0
+    focusCloseWaitingRelease = !!waitForSpaceRelease
+    focusClosePhase = "pressing"
+    if (Style.duration(focusClosePressDuration) > 0) {
+      focusPressAnim.restart()
+    } else if (!waitForSpaceRelease) {
+      startFocusPop()
+    }
+  }
+
+  function releaseFocusCloseHold() {
+    focusCloseWaitingRelease = false
+    if (focusClosePhase !== "pressing" || Style.duration(focusClosePopDuration) <= 0) {
+      resetFocusCloseTransform()
+      if (root.opened) root.close()
+      return
+    }
+    if (!focusPressAnim.running) {
+      startFocusPop()
+    }
+  }
+
+  function startFocusPop() {
+    if (!root.opened || focusClosePhase !== "pressing") {
+      resetFocusCloseTransform()
+      return
+    }
+    focusClosePhase = "popping"
+    if (Style.duration(focusClosePopDuration) <= 0) {
+      startFocusRetract()
+      return
+    }
+    focusPopAnim.restart()
+  }
+
+  function startFocusRetract() {
+    if (!root.opened || focusClosePhase !== "popping") {
+      resetFocusCloseTransform()
+      return
+    }
+    _closingForFocusRetract = true
+    root.close()
+    _closingForFocusRetract = false
+    focusClosePhase = "retracting"
+    if (Style.duration(focusCloseRetractDuration) <= 0) {
+      resetFocusCloseTransform()
+      return
+    }
+    focusRetractAnim.restart()
+  }
+
   function animateReveal(shown) {
     revealAnimation.stop()
     var target = shown ? 1 : 0
@@ -171,6 +289,7 @@ Panel {
 
   onOpenedChanged: {
     if (opened) {
+      cancelFocusCloseAnimation()
       if (service) service.refreshClock()
       if (panel.loadedContent && typeof panel.loadedContent.prepareOnOpen === "function") {
         panel.loadedContent.prepareOnOpen()
@@ -187,6 +306,9 @@ Panel {
       } else {
         settingsOpen = false
       }
+      if (!_closingForFocusRetract) {
+        cancelFocusCloseAnimation()
+      }
     }
   }
 
@@ -202,7 +324,91 @@ Panel {
   }
 
   Component.onDestruction: {
+    stopFocusCloseAnimations()
     if (service) service.unregisterPanel(root)
+  }
+
+  Scale {
+    id: focusCloseScale
+    origin.x: root.focusCloseTransformTarget ? root.focusCloseTransformTarget.width / 2 : 0
+    origin.y: root.focusCloseTransformTarget ? root.focusCloseTransformTarget.height / 2 : 0
+    xScale: root.focusCloseScaleValue
+    yScale: root.focusCloseScaleValue
+  }
+
+  Translate {
+    id: focusCloseTranslate
+    x: root.focusCloseOffsetX
+    y: root.focusCloseOffsetY
+  }
+
+  ParallelAnimation {
+    id: focusPressAnim
+    NumberAnimation {
+      target: root
+      property: "focusCloseScaleValue"
+      to: root.focusClosePressScale
+      duration: Style.duration(root.focusClosePressDuration)
+      easing.type: Easing.OutCubic
+    }
+    NumberAnimation {
+      target: root
+      property: "focusCloseOffset"
+      to: 0
+      duration: Style.duration(root.focusClosePressDuration)
+      easing.type: Easing.OutCubic
+    }
+    onFinished: {
+      if (root.focusClosePhase === "pressing" && !root.focusCloseWaitingRelease) {
+        root.startFocusPop()
+      }
+    }
+  }
+
+  ParallelAnimation {
+    id: focusPopAnim
+    NumberAnimation {
+      target: root
+      property: "focusCloseScaleValue"
+      to: root.focusClosePopScale
+      duration: Style.duration(root.focusClosePopDuration)
+      easing.type: Easing.OutCubic
+    }
+    NumberAnimation {
+      target: root
+      property: "focusCloseOffset"
+      to: root.focusClosePopOffset
+      duration: Style.duration(root.focusClosePopDuration)
+      easing.type: Easing.OutCubic
+    }
+    onFinished: {
+      if (root.focusClosePhase === "popping") {
+        root.startFocusRetract()
+      }
+    }
+  }
+
+  ParallelAnimation {
+    id: focusRetractAnim
+    NumberAnimation {
+      target: root
+      property: "focusCloseScaleValue"
+      to: root.focusCloseRetractScale
+      duration: Style.duration(root.focusCloseRetractDuration)
+      easing.type: Easing.InQuad
+    }
+    NumberAnimation {
+      target: root
+      property: "focusCloseOffset"
+      to: root.focusCloseRetractOffset
+      duration: Style.duration(root.focusCloseRetractDuration)
+      easing.type: Easing.InQuad
+    }
+    onFinished: {
+      if (root.focusClosePhase === "retracting") {
+        root.resetFocusCloseTransform()
+      }
+    }
   }
 
   NumberAnimation {
@@ -238,6 +444,16 @@ Panel {
       } else {
         root.toggle()
       }
+    }
+
+    // Anchor the popup under the icon slot rather than the expanding [icon + countdown]
+    // button width, without inheriting barContent's pressScale jitter.
+    Item {
+      id: panelAnchor
+      x: 0
+      y: 0
+      width: button.vertical ? parent.width : Style.bar.iconSlot
+      height: parent.height
     }
 
     Item {
@@ -306,7 +522,7 @@ Panel {
 
   KeyboardPanel {
     id: panel
-    anchorItem: button
+    anchorItem: panelAnchor
     owner: root
     bar: root.bar
     open: root.opened
@@ -336,11 +552,18 @@ Panel {
         || longBreakField.field.activeFocus
         || roundsField.field.activeFocus
 
-      blocked: textInputFocused || pendingCloseOnSpaceRelease
+      blocked: textInputFocused || pendingCloseOnSpaceRelease || root.focusCloseAnimating
 
       Keys.onPressed: function(event) {
-        if (pendingCloseOnSpaceRelease) {
-          event.accepted = true
+        if (pendingCloseOnSpaceRelease || root.focusCloseAnimating) {
+          if (event.key === Qt.Key_Escape) {
+            event.accepted = true
+            pendingCloseOnSpaceRelease = false
+            root.cancelFocusCloseAnimation()
+            if (root.opened) root.close()
+          } else {
+            event.accepted = true
+          }
         }
       }
 
@@ -349,7 +572,7 @@ Panel {
         if (event.key === Qt.Key_Space && !event.isAutoRepeat) {
           event.accepted = true
           pendingCloseOnSpaceRelease = false
-          if (root.opened) root.close()
+          root.releaseFocusCloseHold()
         } else {
           event.accepted = true
         }
@@ -358,11 +581,13 @@ Panel {
       onActiveFocusChanged: {
         if (!activeFocus && pendingCloseOnSpaceRelease) {
           pendingCloseOnSpaceRelease = false
+          root.cancelFocusCloseAnimation()
           if (root.opened) root.close()
         }
       }
 
       Component.onCompleted: {
+        root.attachFocusCloseTransform(keyCatcher)
         if (root.opened) prepareOnOpen()
       }
 
@@ -472,7 +697,7 @@ Panel {
       }
 
       function toggleTimerFromPanel(deferCloseOnSpaceRelease) {
-        if (!root.service) return
+        if (!root.service || root.focusCloseAnimating) return
         var startingFocusFromIdle = root.isFocus && root.isIdle
         if (editingLockedGoal) {
           editingLockedGoal = false
@@ -483,17 +708,16 @@ Panel {
         }
         root.service.toggleTimer()
         if (startingFocusFromIdle) {
+          keyCatcher.forceActiveFocus()
           if (deferCloseOnSpaceRelease) {
-            keyCatcher.forceActiveFocus()
             keyCatcher.pendingCloseOnSpaceRelease = true
-          } else {
-            root.close()
           }
+          root.beginFocusClose(!!deferCloseOnSpaceRelease)
         }
       }
 
       function skipOrCompleteFromPanel() {
-        if (!root.service) return
+        if (!root.service || root.focusCloseAnimating) return
         if (root.canCompleteFocus) {
           if (editingLockedGoal) {
             editingLockedGoal = false
@@ -509,6 +733,7 @@ Panel {
       }
 
       function openSettings() {
+        if (root.focusCloseAnimating) return
         if (editingLockedGoal) cancelLockedGoalEdit()
         else commitGoal()
         keyCatcher.forceActiveFocus()
@@ -666,7 +891,10 @@ Panel {
               iconSize: Style.font.icon
               horizontalPadding: Style.space(6)
               verticalPadding: Style.space(4)
-              onClicked: root.persistSettings({ soundEnabled: !root.effectiveSettings.soundEnabled })
+              onClicked: {
+                if (root.focusCloseAnimating) return
+                root.persistSettings({ soundEnabled: !root.effectiveSettings.soundEnabled })
+              }
             }
 
             Button {
@@ -678,7 +906,10 @@ Panel {
               horizontalPadding: Style.space(6)
               verticalPadding: Style.space(4)
               selected: root.settingsOpen
-              onClicked: root.settingsOpen ? keyCatcher.closeSettings() : keyCatcher.openSettings()
+              onClicked: {
+                if (root.focusCloseAnimating) return
+                root.settingsOpen ? keyCatcher.closeSettings() : keyCatcher.openSettings()
+              }
             }
           }
         }
@@ -744,6 +975,7 @@ Panel {
                     && goalInput.text === "" && goalInput.preeditText === "") {
                   event.accepted = true
                   if (event.isAutoRepeat) return
+                  if (root.focusCloseAnimating) return
                   if (keyCatcher.editingLockedGoal) {
                     keyCatcher.editingLockedGoal = false
                     if (root.service) root.service.replaceGoal("")
@@ -751,6 +983,7 @@ Panel {
                   keyCatcher.forceActiveFocus()
                   if (root.service) root.service.start()
                   keyCatcher.pendingCloseOnSpaceRelease = true
+                  root.beginFocusClose(true)
                 } else {
                   event.accepted = false
                 }
@@ -993,6 +1226,7 @@ Panel {
               verticalPadding: Style.space(7)
               bordered: true
               onClicked: {
+                if (root.focusCloseAnimating) return
                 keyCatcher.forceActiveFocus()
                 keyCatcher.skipOrCompleteFromPanel()
               }
@@ -1009,6 +1243,7 @@ Panel {
               verticalPadding: Style.space(7)
               bordered: true
               onClicked: {
+                if (root.focusCloseAnimating) return
                 keyCatcher.editingLockedGoal = false
                 keyCatcher.forceActiveFocus()
                 if (root.service) root.service.reset()
@@ -1047,7 +1282,10 @@ Panel {
               fontSize: Style.font.caption
               horizontalPadding: Style.space(7)
               verticalPadding: Style.space(3)
-              onClicked: root.statsExpanded = !root.statsExpanded
+              onClicked: {
+                if (root.focusCloseAnimating) return
+                root.statsExpanded = !root.statsExpanded
+              }
             }
           }
 
