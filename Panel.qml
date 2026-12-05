@@ -1196,10 +1196,16 @@ Panel {
             id: controlsRow
             width: parent.width
             spacing: Style.space(6)
+            readonly property int availableWidth: Math.max(0, Math.round(width - spacing * 2))
+            readonly property int minSecondaryWidth: Math.ceil(Math.max(skipBtn.implicitWidth, resetBtn.implicitWidth))
+            readonly property int desiredSecondaryWidth: Math.floor(availableWidth * 0.22)
+            readonly property int maxSecondaryWidth: Math.floor(Math.max(0, availableWidth - Math.ceil(primaryActionBtn.implicitWidth)) / 2)
+            readonly property int secondaryWidth: Math.min(maxSecondaryWidth, Math.max(minSecondaryWidth, desiredSecondaryWidth))
+            readonly property int primaryWidth: Math.max(0, availableWidth - secondaryWidth * 2)
 
             Button {
               id: primaryActionBtn
-              width: controlsRow.width - skipBtn.implicitWidth - resetBtn.implicitWidth - Style.space(12)
+              width: controlsRow.primaryWidth
               text: root.isRunning ? "暂停" : (root.isPaused ? "继续" : ("开始" + Model.phaseLabel(root.phase)))
               iconText: root.isRunning ? "󰏤" : "󰐊"
               foreground: root.panelForeground
@@ -1207,7 +1213,7 @@ Panel {
               fontFamily: root.uiFont
               fontSize: Style.font.subtitle
               iconSize: Style.font.icon
-              verticalPadding: Style.space(7)
+              verticalPadding: Style.space(8)
               selected: true
               bordered: true
               onClicked: keyCatcher.toggleTimerFromPanel()
@@ -1215,14 +1221,16 @@ Panel {
 
             Button {
               id: skipBtn
+              width: controlsRow.secondaryWidth
+              height: primaryActionBtn.height
               text: "结束"
               iconText: root.canCompleteFocus ? "󰄬" : "󰒭"
               tooltipText: root.canCompleteFocus ? "提前结束本轮专注 (S)（满 1 分钟计入）" : "结束当前阶段 (S)"
               foreground: root.panelForeground
               fontFamily: root.uiFont
-              fontSize: Style.font.body
-              iconSize: Style.font.icon
-              horizontalPadding: Style.space(10)
+              fontSize: Style.font.bodySmall
+              iconSize: Style.font.iconSmall
+              horizontalPadding: Style.space(6)
               verticalPadding: Style.space(7)
               bordered: true
               onClicked: {
@@ -1234,12 +1242,16 @@ Panel {
 
             Button {
               id: resetBtn
+              width: controlsRow.secondaryWidth
+              height: primaryActionBtn.height
+              text: "重置"
               iconText: "󰑐"
               tooltipText: "重置当前计时 (R)"
               foreground: root.panelForeground
               fontFamily: root.uiFont
-              iconSize: Style.font.icon
-              horizontalPadding: Style.space(9)
+              fontSize: Style.font.bodySmall
+              iconSize: Style.font.iconSmall
+              horizontalPadding: Style.space(6)
               verticalPadding: Style.space(7)
               bordered: true
               onClicked: {

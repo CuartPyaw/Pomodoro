@@ -205,6 +205,56 @@ ShellRoot {
     }
   }
 
+  function snapshotControls() {
+    var kbPanel = findChild(panelObj, function(it) {
+      return it && it.loadedContent !== undefined
+    })
+    var loaded = kbPanel ? kbPanel.loadedContent : null
+    var primaryBtn = findChild(loaded, function(it) {
+      return it && typeof it.clicked === "function" && it.selected === true && it.bordered === true && (it.text === "暂停" || it.text === "继续" || it.text.indexOf("开始") === 0)
+    })
+    var skipBtn = findChild(loaded, function(it) {
+      return it && typeof it.clicked === "function" && it.text === "结束"
+    })
+    var resetBtn = findChild(loaded, function(it) {
+      return it && typeof it.clicked === "function" && it.text === "重置"
+    })
+    var controlsRow = primaryBtn ? primaryBtn.parent : null
+    return {
+      controlsRowWidth: controlsRow ? Math.round(controlsRow.width) : null,
+      controlsRowSpacing: controlsRow ? controlsRow.spacing : null,
+      primary: primaryBtn ? {
+        text: primaryBtn.text,
+        width: primaryBtn.width,
+        height: primaryBtn.height,
+        implicitWidth: primaryBtn.implicitWidth,
+        fontSize: primaryBtn.fontSize,
+        iconSize: primaryBtn.iconSize,
+        selected: primaryBtn.selected
+      } : null,
+      skip: skipBtn ? {
+        text: skipBtn.text,
+        width: skipBtn.width,
+        height: skipBtn.height,
+        implicitWidth: skipBtn.implicitWidth,
+        fontSize: skipBtn.fontSize,
+        iconSize: skipBtn.iconSize,
+        selected: skipBtn.selected
+      } : null,
+      reset: resetBtn ? {
+        text: resetBtn.text,
+        iconText: resetBtn.iconText,
+        tooltipText: resetBtn.tooltipText,
+        width: resetBtn.width,
+        height: resetBtn.height,
+        implicitWidth: resetBtn.implicitWidth,
+        fontSize: resetBtn.fontSize,
+        iconSize: resetBtn.iconSize,
+        selected: resetBtn.selected
+      } : null
+    }
+  }
+
   function snapshotPanel() {
     var kbPanel = findChild(panelObj, function(it) {
       return it && it.loadedContent !== undefined
@@ -280,14 +330,23 @@ ShellRoot {
           longBreak: String(serviceObj.longBreakColor).toLowerCase()
         }
         results.focusIdleBar = snapshotBar()
+        results.focusIdleControls = snapshotControls()
         serviceObj.start()
       } else if (step === 4) {
         results.focusRunningBar = snapshotBar()
         results.focusRunningPanel = snapshotPanel()
+        results.focusRunningControls = snapshotControls()
         serviceObj.pause()
       } else if (step === 6) {
         results.focusPausedBar = snapshotBar()
         results.focusPausedPanel = snapshotPanel()
+        results.focusPausedControls = snapshotControls()
+        var kbPanelForReset = findChild(panelObj, function(it) { return it && it.loadedContent !== undefined })
+        var resetBtn = findChild(kbPanelForReset ? kbPanelForReset.loadedContent : null, function(it) {
+          return it && typeof it.clicked === "function" && it.text === "重置"
+        })
+        if (resetBtn) resetBtn.clicked()
+        results.afterResetClickStatus = serviceObj.status
         serviceObj.skip()
       } else if (step === 7) {
         results.shortBreakIdleBar = snapshotBar()
@@ -394,7 +453,7 @@ ShellRoot {
           return;
         }
         try {
-          finish(null, JSON.parse(match[1]));
+          finish(null, { ...JSON.parse(match[1]), _rawOutput: output });
         } catch (parseErr) {
           finish(new Error(`Invalid harness JSON: ${parseErr.message}\n${output}`));
         }
@@ -520,5 +579,68 @@ test(
       longBreak: "#ea76cb"
     });
     assert.equal(res.swappedLongBreakPausedBar.accentColor, "#ea76cb");
+  }
+);
+
+test(
+  "primary action focus sizing, equal secondary button split, and reset button label",
+  { skip: !hasQuickshellEnv },
+  async () => {
+    const res = await runPhaseVisualsHarness();
+    assert.equal(res.error, undefined);
+    assert.equal(/binding loop/i.test(res._rawOutput || ""), false);
+
+    const states = [
+      ["idle", res.focusIdleControls, "开始专注"],
+      ["running", res.focusRunningControls, "暂停"],
+      ["paused", res.focusPausedControls, "继续"],
+    ];
+
+    for (const [label, ctrl, expectedPrimaryText] of states) {
+      assert.ok(ctrl.primary, `${label}: primary button should exist`);
+      assert.ok(ctrl.skip, `${label}: skip button should exist`);
+      assert.ok(ctrl.reset, `${label}: reset button should exist`);
+
+      assert.equal(ctrl.primary.text, expectedPrimaryText);
+      assert.equal(ctrl.skip.text, "结束");
+      assert.equal(ctrl.reset.text, "重置");
+      assert.equal(ctrl.reset.iconText, "󰑐");
+      assert.equal(ctrl.reset.tooltipText, "重置当前计时 (R)");
+
+      // Right two buttons split remaining space equally without clipping
+      assert.equal(ctrl.skip.width, ctrl.reset.width);
+      assert.ok(ctrl.skip.width >= ctrl.skip.implicitWidth, `${label}: skip width >= implicitWidth`);
+      assert.ok(ctrl.reset.width >= ctrl.reset.implicitWidth, `${label}: reset width >= implicitWidth`);
+
+      // Primary action clearly commands focus in width, typography, and selected state
+      assert.ok(
+        ctrl.primary.width > ctrl.skip.width + ctrl.reset.width,
+        `${label}: primary (${ctrl.primary.width}) > skip (${ctrl.skip.width}) + reset (${ctrl.reset.width})`
+      );
+      assert.ok(ctrl.primary.fontSize > ctrl.skip.fontSize);
+      assert.ok(ctrl.primary.iconSize > ctrl.skip.iconSize);
+      assert.equal(ctrl.skip.fontSize, ctrl.reset.fontSize);
+      assert.equal(ctrl.skip.iconSize, ctrl.reset.iconSize);
+      assert.equal(ctrl.primary.selected, true);
+      assert.equal(ctrl.skip.selected, false);
+      assert.equal(ctrl.reset.selected, false);
+
+      // Flush row width and height alignment
+      assert.equal(
+        ctrl.primary.width + ctrl.skip.width + ctrl.reset.width + ctrl.controlsRowSpacing * 2,
+        ctrl.controlsRowWidth
+      );
+      assert.equal(ctrl.skip.height, ctrl.primary.height);
+      assert.equal(ctrl.reset.height, ctrl.primary.height);
+    }
+
+    // Widths stay stable across idle / running / paused label changes
+    assert.equal(res.focusIdleControls.primary.width, res.focusRunningControls.primary.width);
+    assert.equal(res.focusRunningControls.primary.width, res.focusPausedControls.primary.width);
+    assert.equal(res.focusIdleControls.skip.width, res.focusRunningControls.skip.width);
+    assert.equal(res.focusRunningControls.skip.width, res.focusPausedControls.skip.width);
+
+    // Clicking reset button resets timer to idle
+    assert.equal(res.afterResetClickStatus, "idle");
   }
 );
