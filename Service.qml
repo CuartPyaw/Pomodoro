@@ -2,6 +2,7 @@ import QtQuick
 import Quickshell
 import Quickshell.Io
 import qs.Commons
+import qs.Commons as Commons
 import "PomodoroModel.js" as Model
 
 Item {
@@ -23,6 +24,9 @@ Item {
   property var history: Model.createInitialHistory()
   property double clockNowMs: Date.now()
   property var panels: []
+
+  property color shortBreakColor: Model.DEFAULT_THEME_COLORS.shortBreak
+  property color longBreakColor: Model.DEFAULT_THEME_COLORS.longBreak
 
   // Exposed reactive properties for BarWidget / Panel bindings.
   readonly property string phase: timerState.phase
@@ -236,6 +240,12 @@ Item {
     if (dirtyHistory) saveTimer.restart()
   }
 
+  function loadThemeColors(raw) {
+    var parsed = Model.parseThemePhaseColors(raw)
+    shortBreakColor = parsed.shortBreak
+    longBreakColor = parsed.longBreak
+  }
+
   // Prepare private state directory once at startup (matches Omarchy's notification store pattern).
   Process {
     id: storePrepare
@@ -280,6 +290,35 @@ Item {
     printErrors: false
     onLoaded: service.handleHistoryLoaded(text())
     onLoadFailed: service.handleHistoryLoaded("")
+  }
+
+  FileView {
+    id: themeColorsFile
+    path: Commons.Color.currentThemePath ? (Commons.Color.currentThemePath + "/colors.toml") : ""
+    watchChanges: true
+    printErrors: false
+    onLoaded: service.loadThemeColors(text())
+    onFileChanged: reload()
+    onLoadFailed: service.loadThemeColors("")
+  }
+
+  Timer {
+    id: themeReloadTimer
+    interval: 50
+    repeat: false
+    onTriggered: {
+      if (themeColorsFile.path !== "") themeColorsFile.reload()
+    }
+  }
+
+  Connections {
+    target: Commons.Color
+    function onAccentChanged() { themeReloadTimer.restart() }
+    function onForegroundChanged() { themeReloadTimer.restart() }
+    function onBackgroundChanged() { themeReloadTimer.restart() }
+    function onWarningChanged() { themeReloadTimer.restart() }
+    function onUrgentChanged() { themeReloadTimer.restart() }
+    function onCurrentThemePathChanged() { themeReloadTimer.restart() }
   }
 
   Timer {

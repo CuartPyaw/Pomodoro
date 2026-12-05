@@ -3,6 +3,10 @@ var MIN_COMPLETE_MS = MIN_MS
 var DAY_MS = 24 * 60 * MIN_MS
 
 var DEFAULT_SOUND_PATH = "/usr/share/sounds/freedesktop/stereo/complete.oga"
+var DEFAULT_THEME_COLORS = {
+  shortBreak: "#a6e3a1",
+  longBreak: "#ad8ee6"
+}
 var MAX_GOAL_LENGTH = 80
 var MAX_SOUND_PATH_LENGTH = 512
 var RETENTION_DAYS = 30
@@ -49,6 +53,20 @@ function escapeMarkup(raw) {
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
+}
+
+function parseThemePhaseColors(rawToml) {
+  var lines = String(rawToml || "").split("\n")
+  var named = Object.create(null)
+  for (var i = 0; i < lines.length; i++) {
+    var match = lines[i].match(/^\s*([A-Za-z0-9_-]+)\s*=\s*(?:"(#[0-9A-Fa-f]{6})"|'(#[0-9A-Fa-f]{6})'|(#[0-9A-Fa-f]{6}))(?:\s*(?:#.*)?$)/)
+    if (!match) continue
+    named[match[1]] = match[2] || match[3] || match[4]
+  }
+  return {
+    shortBreak: named.green || named.color2 || DEFAULT_THEME_COLORS.shortBreak,
+    longBreak: named.magenta || named.color5 || DEFAULT_THEME_COLORS.longBreak
+  }
 }
 
 function normalizeSettings(raw) {
@@ -640,6 +658,7 @@ if (typeof module !== "undefined") {
   module.exports = {
     DEFAULT_SETTINGS: DEFAULT_SETTINGS,
     DEFAULT_SOUND_PATH: DEFAULT_SOUND_PATH,
+    DEFAULT_THEME_COLORS: DEFAULT_THEME_COLORS,
     MAX_GOAL_LENGTH: MAX_GOAL_LENGTH,
     MIN_COMPLETE_MS: MIN_COMPLETE_MS,
     RETENTION_DAYS: RETENTION_DAYS,
@@ -647,6 +666,7 @@ if (typeof module !== "undefined") {
     sanitizeGoal: sanitizeGoal,
     sanitizeSoundPath: sanitizeSoundPath,
     escapeMarkup: escapeMarkup,
+    parseThemePhaseColors: parseThemePhaseColors,
     phaseDurationMs: phaseDurationMs,
     createInitialState: createInitialState,
     createInitialHistory: createInitialHistory,

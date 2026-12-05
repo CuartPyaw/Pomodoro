@@ -536,3 +536,35 @@ test("localized phase labels, status labels, and warm break notifications use �
   const autoLong = Model.tick(autoFocus.state, autoFocus.history, autoSettings, t0 + 55 * MIN)
   assert.equal(autoLong.event.notificationBody, "已自动开始休整，充分回血（15 分钟）")
 })
+
+test("parseThemePhaseColors extracts theme green/magenta with color2/color5 and default fallbacks", () => {
+  const fullToml = [
+    'mode = "dark"',
+    'accent = "#7aa2f7"',
+    'green = "#9ece6a" # inline comment',
+    "magenta = '#ad8ee6'",
+    'color2 = "#112233"',
+    'color5 = "#445566"'
+  ].join("\n")
+  assert.deepEqual(Model.parseThemePhaseColors(fullToml), {
+    shortBreak: "#9ece6a",
+    longBreak: "#ad8ee6"
+  })
+
+  const bareHexWithBase16Fallback = [
+    "color2 = #00aa55",
+    "color5 = #bb44dd"
+  ].join("\n")
+  assert.deepEqual(Model.parseThemePhaseColors(bareHexWithBase16Fallback), {
+    shortBreak: "#00aa55",
+    longBreak: "#bb44dd"
+  })
+
+  const malformed = [
+    'green = "not-a-color"',
+    'magenta = #12345',
+    'color2 = "#abcdef12"'
+  ].join("\n")
+  assert.deepEqual(Model.parseThemePhaseColors(malformed), Model.DEFAULT_THEME_COLORS)
+  assert.deepEqual(Model.parseThemePhaseColors(""), Model.DEFAULT_THEME_COLORS)
+})

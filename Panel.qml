@@ -33,6 +33,8 @@ Panel {
   readonly property bool isPaused: status === "paused"
   readonly property bool isIdle: status === "idle"
   readonly property bool isFocus: phase === "focus"
+  readonly property bool isShortBreak: phase === "short_break"
+  readonly property bool isLongBreak: phase === "long_break"
   readonly property bool canCompleteFocus: isFocus && !isIdle
   readonly property bool showBarTime: !isIdle && !button.vertical
   readonly property bool serviceReady: !!service && service.stateLoaded
@@ -50,7 +52,7 @@ Panel {
   property bool lastActiveBold: false
 
   readonly property string barCountdownText: showBarTime ? formattedTime : lastActiveTime
-  readonly property bool barCountdownBold: showBarTime ? (isFocus && isRunning) : lastActiveBold
+  readonly property bool barCountdownBold: showBarTime ? isRunning : lastActiveBold
   readonly property real barIconWidth: Math.ceil(barIcon.paintedWidth > 0 ? barIcon.paintedWidth : Style.bar.iconSize)
   readonly property real barCountdownGap: Style.space(5)
   readonly property real barCountdownWidth: Math.ceil(barCountdown.implicitWidth)
@@ -78,16 +80,25 @@ Panel {
   readonly property color dimForeground: Qt.darker(panelForeground, 1.45)
   readonly property string uiFont: bar ? bar.fontFamily : Style.font.family
 
+  readonly property color shortBreakColor: service ? service.shortBreakColor : Model.DEFAULT_THEME_COLORS.shortBreak
+  readonly property color longBreakColor: service ? service.longBreakColor : Model.DEFAULT_THEME_COLORS.longBreak
+  readonly property color phaseColor: {
+    if (isShortBreak) return shortBreakColor
+    if (isLongBreak) return longBreakColor
+    return Commons.Color.accent
+  }
+
   readonly property string barGlyph: {
     if (isPaused) return "󰏤"
-    if (!isFocus && !isIdle) return "󰅶"
+    if (isIdle) return "󰔛"
+    if (isShortBreak) return "󰅶"
+    if (isLongBreak) return "󰒹"
     return "󰔛"
   }
 
   readonly property color barAccentColor: {
     if (isIdle) return root.barForeground
-    if (isFocus) return Commons.Color.accent
-    return Qt.darker(root.barForeground, 1.15)
+    return root.phaseColor
   }
 
   function persistSettings(patch) {
@@ -105,7 +116,7 @@ Panel {
   function captureActiveCountdown() {
     if (!service || !service.timerState || service.timerState.status === "idle" || button.vertical) return
     lastActiveTime = service.formattedTime
-    lastActiveBold = service.phase === "focus" && service.status === "running"
+    lastActiveBold = service.status === "running"
   }
 
   function syncRevealImmediate() {
