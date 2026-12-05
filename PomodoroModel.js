@@ -129,8 +129,8 @@ function progress(state) {
 }
 
 function phaseLabel(phase) {
-  if (phase === "short_break") return "短休"
-  if (phase === "long_break") return "长休"
+  if (phase === "short_break") return "小憩"
+  if (phase === "long_break") return "休整"
   return "专注"
 }
 
@@ -311,6 +311,14 @@ function confirmGoal(state, rawGoal) {
   return next
 }
 
+function replaceGoal(state, rawGoal) {
+  var next = cloneState(state)
+  var clean = sanitizeGoal(rawGoal)
+  next.goal = clean
+  next.goalLocked = clean.length > 0
+  return next
+}
+
 function applySettings(state, rawSettings) {
   var s = normalizeSettings(rawSettings)
   var next = cloneState(state || createInitialState(s))
@@ -418,8 +426,8 @@ function tick(state, history, settings, nowMs) {
       ? "专注完成 · 今日第 " + today.count + " 个番茄"
       : "专注已完成"
     var nextHint = nextPhase === "long_break"
-      ? (autoStart ? "已自动开始长休（" + s.longBreakMinutes + " 分钟）" : "准备进入长休（" + s.longBreakMinutes + " 分钟）")
-      : (autoStart ? "已自动开始短休（" + s.shortBreakMinutes + " 分钟）" : "准备进入短休（" + s.shortBreakMinutes + " 分钟）")
+      ? (autoStart ? "已自动开始休整，充分回血（" + s.longBreakMinutes + " 分钟）" : "好好休整一下（" + s.longBreakMinutes + " 分钟）")
+      : (autoStart ? "已自动开始小憩，放松片刻（" + s.shortBreakMinutes + " 分钟）" : "小憩片刻（" + s.shortBreakMinutes + " 分钟）")
     body = current.goal ? "目标：" + escapeMarkup(current.goal) + "\n" + nextHint : nextHint
     current.goal = ""
     current.goalLocked = false
@@ -429,10 +437,10 @@ function tick(state, history, settings, nowMs) {
     }
     nextPhase = "focus"
     autoStart = s.autoStartFocus === true
-    title = completedPhase === "long_break" ? "长休结束" : "短休结束"
+    title = completedPhase === "long_break" ? "休整结束" : "小憩结束"
     var focusHint = autoStart
-      ? "已自动开始下一轮专注（" + s.focusMinutes + " 分钟）"
-      : "准备好开始下一轮专注（" + s.focusMinutes + " 分钟）"
+      ? "已自动开启下一轮专注（" + s.focusMinutes + " 分钟）"
+      : "歇好了，准备下一轮专注（" + s.focusMinutes + " 分钟）"
     body = current.goal ? "继续专注：" + escapeMarkup(current.goal) + "\n" + focusHint : focusHint
   }
 
@@ -632,6 +640,7 @@ if (typeof module !== "undefined") {
     selectPhase: selectPhase,
     setGoal: setGoal,
     confirmGoal: confirmGoal,
+    replaceGoal: replaceGoal,
     applySettings: applySettings,
     todaySummary: todaySummary,
     recentDaysSummary: recentDaysSummary,

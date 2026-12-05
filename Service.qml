@@ -153,6 +153,13 @@ Item {
     scheduleSave(true, false)
   }
 
+  function replaceGoal(rawGoal) {
+    var updated = Model.replaceGoal(timerState, rawGoal)
+    if (updated.goal === timerState.goal && updated.goalLocked === timerState.goalLocked) return
+    timerState = updated
+    scheduleSave(true, false)
+  }
+
   function reconcileTick() {
     var now = Date.now()
     clockNowMs = now
@@ -314,6 +321,7 @@ Item {
     function reset(): void { service.reset() }
     function setGoal(text: string): void { service.setGoal(text) }
     function confirmGoal(text: string): void { service.confirmGoal(text) }
+    function replaceGoal(text: string): void { service.replaceGoal(text) }
 
     function status(): string {
       service.refreshClock()

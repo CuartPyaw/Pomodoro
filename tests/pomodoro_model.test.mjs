@@ -157,6 +157,28 @@ test("confirmGoal locks non-empty goal immutably until focus ends, is skipped, o
   assert.equal(afterSwitch.goalLocked, false)
 })
 
+test("replaceGoal updates, unlocks/clears, and sanitizes an already locked goal", () => {
+  const settings = Model.normalizeSettings({ focusMinutes: 25 })
+  let state = Model.confirmGoal(Model.createInitialState(settings), "原始目标")
+  assert.equal(state.goal, "原始目标")
+  assert.equal(state.goalLocked, true)
+
+  // Updating a locked goal sanitizes newlines/control chars and keeps it locked
+  state = Model.replaceGoal(state, "  更新后\n目标\x07  ")
+  assert.equal(state.goal, "更新后 目标")
+  assert.equal(state.goalLocked, true)
+
+  // Replacing with blank text clears and unlocks
+  state = Model.replaceGoal(state, "   \t\n ")
+  assert.equal(state.goal, "")
+  assert.equal(state.goalLocked, false)
+
+  // Replacing from unlocked state with non-empty text locks it
+  state = Model.replaceGoal(state, "新专注")
+  assert.equal(state.goal, "新专注")
+  assert.equal(state.goalLocked, true)
+})
+
 test("4th completed focus triggers long break, and finishing long break resets cycle counter", () => {
   const settings = Model.normalizeSettings({
     focusMinutes: 25,
@@ -347,4 +369,65 @@ test("soundCommandArgs validates custom sound path and respects soundEnabled", (
   // Unsafe control chars/newlines fall back to default path
   const bad = Model.normalizeSettings({ soundEnabled: true, customSoundPath: "/tmp/a\nrm -rf /" })
   assert.deepEqual(Model.soundCommandArgs(bad), ["pw-play", Model.DEFAULT_SOUND_PATH])
+})
+
+test("localized phase labels, status labels, and warm break notifications use 小憩 and 休整", () => {
+  assert.equal(Model.phaseLabel("focus"), "专注")
+  assert.equal(Model.phaseLabel("short_break"), "小憩")
+  assert.equal(Model.phaseLabel("long_break"), "休整")
+
+  assert.equal(Model.statusLabel({ phase: "short_break", status: "idle" }), "准备小憩")
+  assert.equal(Model.statusLabel({ phase: "short_break", status: "running" }), "小憩中")
+  assert.equal(Model.statusLabel({ phase: "short_break", status: "paused" }), "小憩已暂停")
+  assert.equal(Model.statusLabel({ phase: "long_break", status: "idle" }), "准备休整")
+  assert.equal(Model.statusLabel({ phase: "long_break", status: "running" }), "休整中")
+  assert.equal(Model.statusLabel({ phase: "long_break", status: "paused" }), "休整已暂停")
+
+  const t0 = localMs(2026, 12, 5, 10, 0, 0)
+  const manualSettings = Model.normalizeSettings({
+    focusMinutes: 25,
+    shortBreakMinutes: 5,
+    longBreakMinutes: 15,
+    roundsBeforeLongBreak: 2,
+    autoStartBreak: false,
+    autoStartFocus: false
+  })
+
+  // Manual: focus -> short_break -> focus -> long_break -> focus
+  let state = Model.start(Model.createInitialState(manualSettings), manualSettings, t0)
+  let hist = Model.createInitialHistory()
+
+  const toShort = Model.tick(state, hist, manualSettings, t0 + 25 * MIN)
+  assert.equal(toShort.event.notificationBody, "小憩片刻（5 分钟）")
+
+  const shortDone = Model.tick(Model.start(toShort.state, manualSettings, t0 + 25 * MIN), toShort.history, manualSettings, t0 + 30 * MIN)
+  assert.equal(shortDone.event.notificationTitle, "小憩结束")
+  assert.equal(shortDone.event.notificationBody, "歇好了，准备下一轮专注（25 分钟）")
+
+  const toLong = Model.tick(Model.start(shortDone.state, manualSettings, t0 + 30 * MIN), shortDone.history, manualSettings, t0 + 55 * MIN)
+  assert.equal(toLong.event.notificationBody, "好好休整一下（15 分钟）")
+
+  const longDone = Model.tick(Model.start(toLong.state, manualSettings, t0 + 55 * MIN), toLong.history, manualSettings, t0 + 70 * MIN)
+  assert.equal(longDone.event.notificationTitle, "休整结束")
+  assert.equal(longDone.event.notificationBody, "歇好了，准备下一轮专注（25 分钟）")
+
+  // Auto-start notifications
+  const autoSettings = Model.normalizeSettings({
+    focusMinutes: 25,
+    shortBreakMinutes: 5,
+    longBreakMinutes: 15,
+    roundsBeforeLongBreak: 2,
+    autoStartBreak: true,
+    autoStartFocus: true
+  })
+
+  const autoShort = Model.tick(Model.start(Model.createInitialState(autoSettings), autoSettings, t0), Model.createInitialHistory(), autoSettings, t0 + 25 * MIN)
+  assert.equal(autoShort.event.notificationBody, "已自动开始小憩，放松片刻（5 分钟）")
+
+  const autoFocus = Model.tick(autoShort.state, autoShort.history, autoSettings, t0 + 30 * MIN)
+  assert.equal(autoFocus.event.notificationTitle, "小憩结束")
+  assert.equal(autoFocus.event.notificationBody, "已自动开启下一轮专注（25 分钟）")
+
+  const autoLong = Model.tick(autoFocus.state, autoFocus.history, autoSettings, t0 + 55 * MIN)
+  assert.equal(autoLong.event.notificationBody, "已自动开始休整，充分回血（15 分钟）")
 })

@@ -46,19 +46,19 @@
       {
         "key": "shortBreakMinutes",
         "type": "number",
-        "label": "短休时长（分钟）",
+        "label": "小憩时长（分钟）",
         "defaultValue": 5
       },
       {
         "key": "longBreakMinutes",
         "type": "number",
-        "label": "长休时长（分钟）",
+        "label": "休整时长（分钟）",
         "defaultValue": 15
       },
       {
         "key": "roundsBeforeLongBreak",
         "type": "number",
-        "label": "每几轮专注触发长休",
+        "label": "每几轮专注触发休整",
         "defaultValue": 4
       },
       {
