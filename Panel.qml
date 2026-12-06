@@ -301,6 +301,9 @@ Panel {
       if (panel.loadedContent && typeof panel.loadedContent.cancelLockedGoalEdit === "function") {
         panel.loadedContent.cancelLockedGoalEdit()
       }
+      if (panel.loadedContent && typeof panel.loadedContent.resetTodayRecordsScroll === "function") {
+        panel.loadedContent.resetTodayRecordsScroll()
+      }
       if (settingsOpen && panel.loadedContent && typeof panel.loadedContent.closeSettings === "function") {
         panel.loadedContent.closeSettings()
       } else {
@@ -609,8 +612,11 @@ Panel {
       }
 
       onMoveRequested: function(dx, dy) {
-        if (!root.settingsOpen && root.statsExpanded && dx !== 0) {
+        if (root.settingsOpen || !root.statsExpanded) return
+        if (dx !== 0) {
           root.statsTab = dx < 0 ? "today" : "week"
+        } else if (dy !== 0 && root.statsTab === "today") {
+          todayRecordsFlick.scrollByStep(dy > 0 ? 1 : -1)
         }
       }
 
@@ -634,6 +640,10 @@ Panel {
         } else if (lower === "m") {
           root.persistSettings({ soundEnabled: !root.effectiveSettings.soundEnabled })
         }
+      }
+
+      function resetTodayRecordsScroll() {
+        todayRecordsFlick.resetScroll()
       }
 
       function clearPendingSpaceClose() {
@@ -832,6 +842,12 @@ Panel {
             keyCatcher.editingLockedGoal = false
             if (goalInput.activeFocus) keyCatcher.forceActiveFocus()
           }
+        }
+        function onStatsExpandedChanged() {
+          if (!root.statsExpanded) todayRecordsFlick.resetScroll()
+        }
+        function onStatsTabChanged() {
+          todayRecordsFlick.resetScroll()
         }
       }
 
@@ -1313,7 +1329,7 @@ Panel {
 
               Button {
                 text: "今日记录"
-                tooltipText: "今日记录 (h / ←)"
+                tooltipText: "今日记录 (h / ←，j / k 或 ↑ / ↓ 滚动)"
                 foreground: root.panelForeground
                 fontFamily: root.uiFont
                 fontSize: Style.font.caption
@@ -1356,6 +1372,8 @@ Panel {
               }
 
               Flickable {
+                id: todayRecordsFlick
+                objectName: "todayRecordsFlick"
                 visible: root.todayRecords.length > 0
                 anchors.fill: parent
                 clip: true
@@ -1363,9 +1381,99 @@ Panel {
                 contentHeight: todayListCol.implicitHeight
                 boundsBehavior: Flickable.StopAtBounds
 
+                readonly property real maxScroll: Math.max(0, contentHeight - height)
+                readonly property bool canScroll: maxScroll > 0.5
+                readonly property real halfPageStep: Math.max(Style.space(24), Math.round(height * 0.5))
+                property real scrollTargetY: 0
+
+                function resetScroll() {
+                  todayScrollAnim.stop()
+                  scrollTargetY = 0
+                  contentY = 0
+                }
+
+                function clampScroll() {
+                  var clampedTarget = Math.max(0, Math.min(maxScroll, scrollTargetY))
+                  scrollTargetY = clampedTarget
+                  if (todayScrollAnim.running) {
+                    if (todayScrollAnim.to !== clampedTarget) {
+                      todayScrollAnim.stop()
+                      var dur = Style.duration(140)
+                      if (dur > 0) {
+                        todayScrollAnim.from = contentY
+                        todayScrollAnim.to = clampedTarget
+                        todayScrollAnim.duration = dur
+                        todayScrollAnim.start()
+                      } else {
+                        contentY = clampedTarget
+                      }
+                    }
+                  } else {
+                    var clampedY = Math.max(0, Math.min(maxScroll, contentY))
+                    if (contentY !== clampedY) contentY = clampedY
+                    scrollTargetY = contentY
+                  }
+                }
+
+                function scrollByStep(direction) {
+                  if (direction === 0 || !canScroll) return
+                  var baseY = todayScrollAnim.running ? scrollTargetY : contentY
+                  var nextY = Math.max(0, Math.min(maxScroll, baseY + direction * halfPageStep))
+                  if (Math.abs(nextY - scrollTargetY) < 0.5 && Math.abs(nextY - contentY) < 0.5) return
+                  scrollTargetY = nextY
+                  var dur = Style.duration(140)
+                  todayScrollAnim.stop()
+                  if (dur > 0) {
+                    todayScrollAnim.from = contentY
+                    todayScrollAnim.to = nextY
+                    todayScrollAnim.duration = dur
+                    todayScrollAnim.start()
+                  } else {
+                    contentY = nextY
+                  }
+                }
+
+                onHeightChanged: clampScroll()
+                onContentHeightChanged: clampScroll()
+                onMovementStarted: {
+                  todayScrollAnim.stop()
+                  scrollTargetY = contentY
+                }
+
+                NumberAnimation {
+                  id: todayScrollAnim
+                  target: todayRecordsFlick
+                  property: "contentY"
+                  duration: Style.duration(140)
+                  easing.type: Easing.OutCubic
+                }
+
+                WheelHandler {
+                  acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+                  target: null
+                  onWheel: function(event) {
+                    if (!todayRecordsFlick.canScroll) {
+                      event.accepted = false
+                      return
+                    }
+                    var delta = event.pixelDelta.y !== 0
+                      ? event.pixelDelta.y * Style.touchpadScrollFactor
+                      : (event.angleDelta.y / 120) * Style.space(40)
+                    if (delta === 0) {
+                      event.accepted = false
+                      return
+                    }
+                    todayScrollAnim.stop()
+                    var nextY = Math.max(0, Math.min(todayRecordsFlick.maxScroll, todayRecordsFlick.contentY - delta))
+                    todayRecordsFlick.contentY = nextY
+                    todayRecordsFlick.scrollTargetY = nextY
+                    event.accepted = true
+                  }
+                }
+
                 Column {
                   id: todayListCol
-                  width: parent.width
+                  width: todayRecordsFlick.width - (todayRecordsFlick.canScroll ? Style.space(7) : 0)
                   spacing: Style.space(4)
 
                   Repeater {
@@ -1428,6 +1536,34 @@ Panel {
                       }
                     }
                   }
+                }
+              }
+
+              Rectangle {
+                id: todayRecordsScrollBar
+                objectName: "todayRecordsScrollBar"
+                visible: root.todayRecords.length > 0 && todayRecordsFlick.canScroll
+                anchors.right: parent.right
+                anchors.top: parent.top
+                anchors.bottom: parent.bottom
+                width: Style.space(3)
+                radius: width / 2
+                color: Qt.rgba(root.panelForeground.r, root.panelForeground.g, root.panelForeground.b, 0.08)
+
+                Rectangle {
+                  id: todayRecordsScrollThumb
+                  objectName: "todayRecordsScrollThumb"
+                  width: parent.width
+                  radius: width / 2
+                  readonly property real visibleRatio: todayRecordsFlick.contentHeight > 0
+                    ? Math.min(1, todayRecordsFlick.height / todayRecordsFlick.contentHeight)
+                    : 1
+                  height: Math.max(Style.space(18), Math.round(parent.height * visibleRatio))
+                  readonly property real progress: todayRecordsFlick.maxScroll > 0
+                    ? Math.max(0, Math.min(1, todayRecordsFlick.contentY / todayRecordsFlick.maxScroll))
+                    : 0
+                  y: Math.round((parent.height - height) * progress)
+                  color: Qt.rgba(root.panelForeground.r, root.panelForeground.g, root.panelForeground.b, 0.35)
                 }
               }
             }

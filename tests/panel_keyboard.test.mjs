@@ -1545,3 +1545,307 @@ test(
     });
   }
 );
+
+test(
+  "Today records keyboard scrolling (j/k and Up/Down), scrollbar visibility, clamping, and lifecycle resets",
+  { skip: !hasQuickshellEnv },
+  async () => {
+    const result = await runKeyboardHarness(`
+      function localDateKey(ms) {
+        var d = new Date(ms)
+        var y = d.getFullYear()
+        var m = d.getMonth() + 1
+        var day = d.getDate()
+        return y + "-" + (m < 10 ? "0" + m : "" + m) + "-" + (day < 10 ? "0" + day : "" + day)
+      }
+      function makeRecords(count) {
+        var now = serviceObj.clockNowMs || Date.now()
+        var dk = localDateKey(now)
+        var recs = []
+        for (var i = 0; i < count; i++) {
+          recs.push({
+            id: "rec-" + i,
+            dateKey: dk,
+            completedAtMs: now - i * 60000,
+            minutes: 25,
+            goal: "任务 " + (i + 1)
+          })
+        }
+        return { version: 1, records: recs }
+      }
+
+      var kbdWin = findChild(panelObj, function(it) { return it && typeof it.sendKey === "function" })
+      var keyCatcher = findChild(panelObj, function(it) { return it && typeof it.enterGoalInput === "function" })
+      var goalInput = findChild(panelObj, function(it) { return it && it.placeholderText && it.placeholderText.indexOf("专注做什么") !== -1 })
+      var todayRecordsFlick = findChild(panelObj, function(it) { return it && it.objectName === "todayRecordsFlick" })
+      var todayRecordsScrollBar = findChild(panelObj, function(it) { return it && it.objectName === "todayRecordsScrollBar" })
+      var todayRecordsScrollThumb = findChild(panelObj, function(it) { return it && it.objectName === "todayRecordsScrollThumb" })
+
+      if (step === 1) {
+        serviceObj.history = makeRecords(2)
+        panelObj.open()
+      } else if (step === 2) {
+        kbdWin.sendKey(Qt.Key_Escape)
+        kbdWin.sendKey(Qt.Key_Tab)
+      } else if (step === 3) {
+        results.twoRecords = {
+          count: serviceObj.todayRecords.length,
+          canScroll: todayRecordsFlick.canScroll,
+          scrollBarVisible: todayRecordsScrollBar.visible,
+          contentY: todayRecordsFlick.contentY
+        }
+        serviceObj.history = makeRecords(10)
+      } else if (step === 4) {
+        results.tenRecordsInitial = {
+          count: serviceObj.todayRecords.length,
+          canScroll: todayRecordsFlick.canScroll,
+          scrollBarVisible: todayRecordsScrollBar.visible,
+          maxScroll: todayRecordsFlick.maxScroll,
+          halfPageStep: todayRecordsFlick.halfPageStep,
+          contentY: todayRecordsFlick.contentY,
+          thumbY: todayRecordsScrollThumb.y,
+          scrollBarHeight: todayRecordsScrollBar.height,
+          thumbHeight: todayRecordsScrollThumb.height
+        }
+        kbdWin.sendKey(Qt.Key_Tab)
+        kbdWin.sendKey(Qt.Key_J)
+        kbdWin.sendKey(Qt.Key_Down)
+        results.collapsedScroll = {
+          expanded: panelObj.statsExpanded,
+          contentY: todayRecordsFlick.contentY
+        }
+        kbdWin.sendKey(Qt.Key_Tab)
+      } else if (step === 5) {
+        kbdWin.sendKey(Qt.Key_J)
+        results.afterFirstJ = {
+          contentY: todayRecordsFlick.contentY,
+          expected: Math.min(todayRecordsFlick.maxScroll, todayRecordsFlick.halfPageStep),
+          thumbY: todayRecordsScrollThumb.y
+        }
+        kbdWin.sendKey(Qt.Key_Down)
+        results.afterDown = {
+          contentY: todayRecordsFlick.contentY
+        }
+        for (var n = 0; n < 6; n++) kbdWin.sendKey(Qt.Key_J)
+        results.atBottom = {
+          contentY: todayRecordsFlick.contentY,
+          maxScroll: todayRecordsFlick.maxScroll,
+          thumbY: todayRecordsScrollThumb.y,
+          expectedThumbY: todayRecordsScrollBar.height - todayRecordsScrollThumb.height
+        }
+        kbdWin.sendKey(Qt.Key_K)
+        results.afterK = {
+          contentY: todayRecordsFlick.contentY,
+          expected: Math.max(0, todayRecordsFlick.maxScroll - todayRecordsFlick.halfPageStep)
+        }
+        for (var u = 0; u < 8; u++) kbdWin.sendKey(Qt.Key_Up)
+        results.atTop = {
+          contentY: todayRecordsFlick.contentY,
+          thumbY: todayRecordsScrollThumb.y
+        }
+
+        kbdWin.sendKey(Qt.Key_J)
+        var yBeforeTabSwitch = todayRecordsFlick.contentY
+        kbdWin.sendKey(Qt.Key_L)
+        var yAfterWeekSwitch = todayRecordsFlick.contentY
+        kbdWin.sendKey(Qt.Key_J)
+        kbdWin.sendKey(Qt.Key_Down)
+        var yOnWeekAfterKeys = todayRecordsFlick.contentY
+        results.weekSwitch = {
+          tab: panelObj.statsTab,
+          yBeforeTabSwitch: yBeforeTabSwitch,
+          yAfterWeekSwitch: yAfterWeekSwitch,
+          yOnWeekAfterKeys: yOnWeekAfterKeys
+        }
+        kbdWin.sendKey(Qt.Key_H)
+      } else if (step === 6) {
+        kbdWin.sendKey(Qt.Key_J)
+        var yBeforeCollapse = todayRecordsFlick.contentY
+        kbdWin.sendKey(Qt.Key_Tab)
+        results.collapseReset = {
+          yBeforeCollapse: yBeforeCollapse,
+          expanded: panelObj.statsExpanded,
+          contentY: todayRecordsFlick.contentY
+        }
+        kbdWin.sendKey(Qt.Key_Tab)
+      } else if (step === 7) {
+        kbdWin.sendKey(Qt.Key_J)
+        var yBeforeClose = todayRecordsFlick.contentY
+        kbdWin.sendKey(Qt.Key_Escape)
+        results.closeReset = {
+          yBeforeClose: yBeforeClose,
+          opened: panelObj.opened,
+          contentY: todayRecordsFlick.contentY
+        }
+        panelObj.open()
+        panelObj.statsExpanded = true
+      } else if (step === 8) {
+        var blockedBefore = keyCatcher.blocked
+        var goalFocusBefore = goalInput.activeFocus
+        kbdWin.sendKey(Qt.Key_J)
+        kbdWin.sendKey(Qt.Key_K)
+        results.inputBlocked = {
+          blockedBefore: blockedBefore,
+          goalFocusBefore: goalFocusBefore,
+          goalText: goalInput.text,
+          contentY: todayRecordsFlick.contentY
+        }
+        kbdWin.sendKey(Qt.Key_Escape)
+      } else if (step === 9) {
+        kbdWin.sendKey(Qt.Key_J)
+        var scrolledY = todayRecordsFlick.contentY
+        kbdWin.sendKey(Qt.Key_Space)
+        results.spaceStartsTimer = {
+          scrolledY: scrolledY,
+          status: serviceObj.status
+        }
+        emitResult(results)
+      }
+    `);
+
+    assert.equal(result.error, undefined);
+
+    assert.deepEqual(result.twoRecords, {
+      count: 2,
+      canScroll: false,
+      scrollBarVisible: false,
+      contentY: 0,
+    });
+
+    assert.equal(result.tenRecordsInitial.count, 10);
+    assert.equal(result.tenRecordsInitial.canScroll, true);
+    assert.equal(result.tenRecordsInitial.scrollBarVisible, true);
+    assert.ok(result.tenRecordsInitial.maxScroll > 0);
+    assert.ok(result.tenRecordsInitial.halfPageStep >= 24);
+    assert.equal(result.tenRecordsInitial.contentY, 0);
+    assert.equal(result.tenRecordsInitial.thumbY, 0);
+    assert.ok(result.tenRecordsInitial.thumbHeight < result.tenRecordsInitial.scrollBarHeight);
+
+    assert.deepEqual(result.collapsedScroll, {
+      expanded: false,
+      contentY: 0,
+    });
+
+    assert.equal(result.afterFirstJ.contentY, result.afterFirstJ.expected);
+    assert.ok(result.afterFirstJ.contentY > 0);
+    assert.ok(result.afterFirstJ.thumbY > 0);
+
+    assert.ok(result.afterDown.contentY > result.afterFirstJ.contentY);
+
+    assert.equal(result.atBottom.contentY, result.atBottom.maxScroll);
+    assert.equal(result.atBottom.thumbY, result.atBottom.expectedThumbY);
+
+    assert.equal(result.afterK.contentY, result.afterK.expected);
+    assert.ok(result.afterK.contentY < result.atBottom.maxScroll);
+
+    assert.deepEqual(result.atTop, {
+      contentY: 0,
+      thumbY: 0,
+    });
+
+    assert.equal(result.weekSwitch.tab, "week");
+    assert.ok(result.weekSwitch.yBeforeTabSwitch > 0);
+    assert.equal(result.weekSwitch.yAfterWeekSwitch, 0);
+    assert.equal(result.weekSwitch.yOnWeekAfterKeys, 0);
+
+    assert.ok(result.collapseReset.yBeforeCollapse > 0);
+    assert.equal(result.collapseReset.expanded, false);
+    assert.equal(result.collapseReset.contentY, 0);
+
+    assert.ok(result.closeReset.yBeforeClose > 0);
+    assert.equal(result.closeReset.opened, false);
+    assert.equal(result.closeReset.contentY, 0);
+
+    assert.deepEqual(result.inputBlocked, {
+      blockedBefore: true,
+      goalFocusBefore: true,
+      goalText: "jk",
+      contentY: 0,
+    });
+
+    assert.ok(result.spaceStartsTimer.scrolledY > 0);
+    assert.equal(result.spaceStartsTimer.status, "running");
+  }
+);
+
+test(
+  "Today records smooth scroll animation accumulates rapid presses when reduceMotion is false",
+  { skip: !hasQuickshellEnv },
+  async () => {
+    const result = await runKeyboardHarness(
+      `
+      function localDateKey(ms) {
+        var d = new Date(ms)
+        var y = d.getFullYear()
+        var m = d.getMonth() + 1
+        var day = d.getDate()
+        return y + "-" + (m < 10 ? "0" + m : "" + m) + "-" + (day < 10 ? "0" + day : "" + day)
+      }
+      function makeRecords(count) {
+        var now = serviceObj.clockNowMs || Date.now()
+        var dk = localDateKey(now)
+        var recs = []
+        for (var i = 0; i < count; i++) {
+          recs.push({
+            id: "rec-" + i,
+            dateKey: dk,
+            completedAtMs: now - i * 60000,
+            minutes: 25,
+            goal: "任务 " + (i + 1)
+          })
+        }
+        return { version: 1, records: recs }
+      }
+
+      var kbdWin = findChild(panelObj, function(it) { return it && typeof it.sendKey === "function" })
+      var todayRecordsFlick = findChild(panelObj, function(it) { return it && it.objectName === "todayRecordsFlick" })
+
+      if (step === 1) {
+        serviceObj.history = makeRecords(12)
+        panelObj.open()
+      } else if (step === 2) {
+        kbdWin.sendKey(Qt.Key_Escape)
+        kbdWin.sendKey(Qt.Key_Tab)
+      } else if (step === 3) {
+        var halfStep = todayRecordsFlick.halfPageStep
+        var maxScroll = todayRecordsFlick.maxScroll
+        kbdWin.sendKey(Qt.Key_J)
+        kbdWin.sendKey(Qt.Key_J)
+        results.afterDoubleJ = {
+          scrollTargetY: todayRecordsFlick.scrollTargetY,
+          expectedTargetY: Math.min(maxScroll, halfStep * 2),
+          halfStep: halfStep,
+          maxScroll: maxScroll
+        }
+      } else if (step === 5) {
+        results.afterJSettled = {
+          contentY: todayRecordsFlick.contentY,
+          scrollTargetY: todayRecordsFlick.scrollTargetY
+        }
+        kbdWin.sendKey(Qt.Key_K)
+        kbdWin.sendKey(Qt.Key_K)
+        results.afterDoubleK = {
+          scrollTargetY: todayRecordsFlick.scrollTargetY
+        }
+      } else if (step === 7) {
+        results.afterKSettled = {
+          contentY: todayRecordsFlick.contentY,
+          scrollTargetY: todayRecordsFlick.scrollTargetY
+        }
+        emitResult(results)
+      }
+    `,
+      { reduceMotion: false, stepInterval: 140 }
+    );
+
+    assert.equal(result.error, undefined);
+    assert.ok(result.afterDoubleJ.maxScroll > result.afterDoubleJ.halfStep);
+    assert.equal(result.afterDoubleJ.scrollTargetY, result.afterDoubleJ.expectedTargetY);
+    assert.ok(result.afterDoubleJ.scrollTargetY > result.afterDoubleJ.halfStep);
+
+    assert.ok(Math.abs(result.afterJSettled.contentY - result.afterJSettled.scrollTargetY) < 0.5);
+    assert.equal(result.afterDoubleK.scrollTargetY, 0);
+    assert.ok(Math.abs(result.afterKSettled.contentY - result.afterKSettled.scrollTargetY) < 0.5);
+    assert.equal(result.afterKSettled.contentY, 0);
+  }
+);
